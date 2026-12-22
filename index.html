@@ -11,7 +11,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20260911-v157-transcript-supplement-paging">
+  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="./style.css?v=20261222-v173-house-colours">
 
 </head>
 <body class="front-mode">
@@ -45,6 +46,10 @@
           <button type="button" role="menuitem" onclick="openPromotionRecapFromMenu()">
             <span class="generalMenuItemTitle">NENSEI PROMOTION RECAP</span>
             <span class="generalMenuItemText">Published-semester promotion and retention results</span>
+          </button>
+          <button id="generalGraduatedItem" class="generalGraduatedItem" type="button" role="menuitem" onclick="openGraduatedGakuseiFromMenu()">
+            <span class="generalMenuItemTitle">GRADUATED GAKUSEI</span>
+            <span class="generalMenuItemText">Alumni register grouped by graduation cohort</span>
           </button>
           <button id="generalStudentLoginItem" class="generalStudentLoginItem" type="button" role="menuitem" onclick="openStudentLoginFromGeneralMenu()">
             <span id="generalStudentLoginTitle" class="generalMenuItemTitle">LOGIN AS GAKUSEI</span>
@@ -107,194 +112,89 @@
       </div>
     </section>
 
-    <section id="mobileStudentDossier" class="mobileStudentDossier hidden" aria-label="Student mobile dossier">
-    <section id="mobileStudentHeader" class="mobileStudentHeader hidden" aria-live="polite">
-      <div class="mobileStudentHeaderArt" aria-hidden="true"></div>
-      <div class="mobileStudentHeaderShade" aria-hidden="true"></div>
-      <div class="m74HeaderTop m95BrandOnly">
-        <div class="m74HeaderBrand">
-          <span class="m74HeaderSeal"><img src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w300" alt=""></span>
-          <div class="m74HeaderTitle">
-            <span id="mobileStudentHeaderMode" class="jp">魔法所's</span>
-            <h2 id="mobileStudentHeaderTitle">GAKUSEI DATABASE</h2>
+    <!-- PHONE APP (≤768px): one screen at a time -->
+    <div id="phoneApp" class="ap">
+      <section class="apScreen apHome" data-ap-screen="home" aria-label="Home">
+        <header class="apGate">
+          <span class="apMoon"><img src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w400" alt="Mahoutokoro crest"></span>
+          <p lang="ja">魔法所's</p>
+          <h1>Gakusei Database</h1>
+          <button class="apSearchPill" type="button" onclick="PhoneApp.search()"><span>Name or Gakusei ID</span><i><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></svg></i></button>
+        </header>
+        <nav class="apMenu" aria-label="Menu">
+          <button type="button" onclick="PhoneApp.registers('nensei')"><b lang="ja" aria-hidden="true">年</b><span>Nensei</span></button>
+          <button type="button" onclick="PhoneApp.registers('promotion')"><b lang="ja" aria-hidden="true">進</b><span>Promotion</span></button>
+          <button type="button" onclick="PhoneApp.registers('graduated')"><b lang="ja" aria-hidden="true">卒</b><span>Graduated</span></button>
+          <button type="button" onclick="PhoneApp.go('account')"><b lang="ja" aria-hidden="true">鍵</b><span id="apMenuAccount">Login</span></button>
+        </nav>
+        <div id="apHomeBody"></div>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
+      </section>
+
+      <section class="apScreen apIndex" data-ap-screen="index" aria-label="Search" hidden>
+        <div class="apPinned">
+          <div class="apFind">
+            <button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button>
+            <form class="apField" role="search" onsubmit="event.preventDefault();PhoneApp.submitSearch()">
+              <input id="apSearchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Name or Gakusei ID" aria-label="Search by name or Gakusei ID">
+              <button id="apSearchClear" type="button" aria-label="Clear search" hidden></button>
+            </form>
           </div>
+          <div id="apIndexChips" class="apChips"></div>
         </div>
-      </div>
-    </section>
+        <div id="apIndexList"></div>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
+      </section>
 
-    
-
-    <section id="mobileStudentSummary" class="mobileStudentSummary hidden" aria-live="polite">
-      <div class="mobileStudentSummaryGlow" aria-hidden="true"></div>
-      <div class="mobileStudentSummaryTop">
-        <div class="mobileSummaryPortrait" id="mobileSummaryAvatar"><div class="mobileSummaryEmpty">NO PHOTO</div></div>
-        <div class="mobileSummaryIdentity">
-          <div id="mobileSummaryKicker" class="mobileSummaryKicker">CURRENT STUDENT</div>
-          <h2 id="mobileSummaryName" class="mobileSummaryName">-</h2>
-          <div id="mobileSummaryKanji" class="mobileSummaryKanji jp">-</div>
-          <div class="mobileSummaryBadges">
-            <span id="mobileSummaryStatus" class="mobileSummaryStatus">ACTIVE</span>
-            <span id="mobileSummaryRank" class="mobileSummaryRank">RANK —</span>
-          </div>
+      <section class="apScreen apRanking" data-ap-screen="ranking" aria-label="GP ranking" hidden>
+        <div class="apPinned">
+          <header class="apBar"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>GP Ranking</h1></header>
+          <div id="apRankChips" class="apChips is-four"></div>
         </div>
-        <div class="mobileSummaryHouse">
-          <div id="mobileSummaryHouseLogo" class="mobileSummaryHouseLogo"></div>
-          <div id="mobileSummaryHouseName" class="mobileSummaryHouseName">HOUSE</div>
-        </div>
-      </div>
-      <div class="mobileSummaryFacts">
-        <div class="mobileSummaryFact"><span>CURRENT GRADE</span><strong id="mobileSummaryGrade">-</strong></div>
-        <div class="mobileSummaryFact"><span>GAKUSEI ID NUMBER</span><strong id="mobileSummaryId">-</strong></div>
-      </div>
-      <div id="mobileGraduatedDates" class="mobileGraduatedDates hidden" aria-label="Graduated academic milestone dates">
-        <div class="mobileGraduatedDateCard">
-          <span>ENROLLMENT DATE</span>
-          <strong id="mobileEnrollmentDate">—</strong>
-        </div>
-        <div class="mobileGraduatedDateCard">
-          <span>GRADUATION DATE</span>
-          <strong id="mobileGraduationDate">—</strong>
-        </div>
-      </div>
-    </section>
-
-    <section id="mobileStudentDirect" class="mobileStudentDirect hidden" aria-label="Student essentials">
-      <div class="mobileDirectSectionHeader">
-        <div><span>STUDENT ESSENTIALS</span><h3>Account & Personal Data</h3></div>
-        <span class="mobileDirectSectionMark">LIVE</span>
-      </div>
-      <div class="mobileDirectEssentials">
-        <article class="mobileDirectMiniCard">
-          <span class="mobileDirectLabel">X USERNAME</span>
-          <div id="mobileDirectX" class="mobileDirectValue">—</div>
-        </article>
-        <article class="mobileDirectMiniCard">
-          <span class="mobileDirectLabel">DATE OF BIRTH</span>
-          <div id="mobileDirectDob" class="mobileDirectValue">—</div>
-        </article>
-        <article class="mobileDirectFinanceCard">
-          <div><span class="mobileDirectLabel">FINANCE BALANCE</span><small>Current recorded balance</small></div>
-          <strong id="mobileDirectFinance">—</strong>
-        </article>
-      </div>
-
-      <section id="mobileProfileSwipe" class="mobileProfileSwipe" aria-label="Swipe additional student data">
-        <div class="mobileProfileSwipeHead">
-          <div class="mobileProfileSwipeHeading">
-            <span>PROFILE EXTRAS</span>
-            <strong>Swipe from official media to student activity</strong>
-          </div>
-          <span id="mobileProfileSwipeCounter" class="mobileProfileSwipeCounter">1 / 2</span>
-        </div>
-
-        <div class="mobileProfilePreviewRail" aria-label="Available profile swipe views">
-          <button class="mobileProfilePreview is-active" type="button" data-profile-swipe-to="media" aria-label="Show official media">
-            <span class="mobileProfilePreviewIndex">01</span>
-            <span class="mobileProfilePreviewCopy">
-              <small>OFFICIAL MEDIA</small>
-              <strong id="mobileProfileMediaPreviewTitle">ID Card / Nametag</strong>
-            </span>
-          </button>
-          <span class="mobileProfileSwipeCue" aria-hidden="true"><b>↔</b><small>SWIPE</small></span>
-          <button class="mobileProfilePreview" type="button" data-profile-swipe-to="journey" aria-label="Show student activity">
-            <span class="mobileProfilePreviewIndex">02</span>
-            <span class="mobileProfilePreviewCopy">
-              <small>ACTIVITY</small>
-              <strong id="mobileProfileJourneyPreviewTitle">Side Occupations</strong>
-            </span>
-          </button>
-        </div>
-
-        <div id="mobileProfileSwipeViewport" class="mobileProfileSwipeViewport">
-          <div id="mobileProfileSwipeTrack" class="mobileProfileSwipeTrack">
-            <section class="mobileProfileSwipePage" data-profile-swipe-page="media" data-title="ID Card / Nametag">
-              <article id="mobileDirectMediaCard" class="mobileDirectCard mobileDirectMediaCard">
-                <div class="mobileDirectCardHead">
-                  <div><span>OFFICIAL MEDIA</span><h3 id="mobileDirectMediaTitle">Gakusei ID Card / Nametag</h3></div>
-                  <span class="mobileDirectCardIcon" aria-hidden="true">▣</span>
-                </div>
-                <div id="mobileDirectMediaPreview" class="mobileDirectMediaPreview"><div class="mobileDirectEmpty">ID CARD UNAVAILABLE</div></div>
-                <div id="mobileDirectMediaAction" class="mobileDirectMediaAction"></div>
-              </article>
-            </section>
-
-            <section class="mobileProfileSwipePage" data-profile-swipe-page="journey" data-title="Side Occupations">
-              <article id="mobileDirectJourneyCard" class="mobileDirectCard">
-                <div class="mobileDirectCardHead">
-                  <div><span id="mobileDirectJourneyEyebrow">STUDENT ACTIVITY</span><h3 id="mobileDirectJourneyTitle">Side Occupations</h3></div>
-                  <span class="mobileDirectCardIcon" aria-hidden="true">✦</span>
-                </div>
-                <div id="mobileDirectJourney" class="mobileDirectJourney"></div>
-              </article>
-            </section>
-          </div>
-        </div>
-
-        <div id="mobileProfileSwipeDots" class="mobileProfileSwipeDots" aria-label="Profile swipe page indicators">
-          <button class="is-active" type="button" data-profile-swipe-to="media" aria-label="Show official media view"></button>
-          <button type="button" data-profile-swipe-to="journey" aria-label="Show activity view"></button>
+        <div id="apRankingBody"></div>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
+        <div class="apDock">
+          <button class="apSearchPill is-dock" type="button" onclick="PhoneApp.search()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></svg><span>Search name or Gakusei ID</span></button>
+          <button class="apRound" type="button" onclick="PhoneApp.go('account')" aria-label="Account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.7"/><path d="M4.8 20c.8-3.900 3.600-5.800 7.200-5.800s6.400 1.900 7.200 5.800"/></svg></button>
         </div>
       </section>
-    </section>
 
-    <section id="mobileRecordSwipe" class="mobileRecordSwipe hidden" aria-label="Swipe student records">
-      <div class="mobileSwipeCallout">
-        <button id="mobileSwipePrev" class="mobileSwipeArrow mobileSwipePrev" type="button" aria-label="Previous student record"><span>‹</span></button>
-        <div class="mobileSwipeCalloutCopy">
-          <strong id="mobileSwipeActiveTitle">Student Point Log</strong>
-          <small id="mobileSwipeCounter">1 / 2</small>
-        </div>
-        <button id="mobileSwipeNext" class="mobileSwipeArrow mobileSwipeNext" type="button" aria-label="Next student record"><span>›</span></button>
-      </div>
-      <div class="mobileRecordPreviewRail" aria-label="Available student record swipe views">
-        <button class="mobileRecordPreview is-active" type="button" data-mobile-record-preview="points" aria-label="Show Student Point Log">
-          <span class="mobileRecordPreviewIndex">01</span>
-          <span class="mobileRecordPreviewCopy"><small>POINT LOG</small><strong>Current semester activity</strong></span>
-        </button>
-        <span class="mobileRecordPreviewCue" aria-hidden="true"><b>↔</b><small>SWIPE</small></span>
-        <button class="mobileRecordPreview" type="button" data-mobile-record-preview="academic" aria-label="Show Academic Records">
-          <span class="mobileRecordPreviewIndex">02</span>
-          <span class="mobileRecordPreviewCopy"><small>ACADEMIC</small><strong>Semester records & marks</strong></span>
-        </button>
-      </div>
-      <div id="mobileRecordSwipeTrack" class="mobileRecordSwipeTrack">
-        <section class="mobileRecordPage" data-mobile-record="points" aria-label="Student Point Log">
-          <div class="mobileRecordPageScroll">
-            <div id="mobilePointsMount" class="mobileRecordMount"></div>
-          </div>
-        </section>
-        <section class="mobileRecordPage" data-mobile-record="academic" aria-label="Academic Records">
-          <div class="mobileRecordPageScroll">
-            <div id="mobileAcademicMount" class="mobileRecordMount"></div>
-          </div>
-        </section>
-        </div>
-      <div id="mobileSwipeDots" class="mobileSwipeDots" aria-label="Swipe page indicators"></div>
-    </section>
-    </section>
+      <section class="apScreen apRegisters" data-ap-screen="registers" aria-label="Registers" hidden>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Registers</h1></header>
+        <section id="apRegNensei" class="apCard" aria-label="Nensei Recap"></section>
+        <section id="apRegPromotion" class="apCard" aria-label="Promotion Recap"></section>
+        <section id="apRegGraduated" class="apCard is-wine" aria-label="Graduated Gakusei"></section>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
+      </section>
 
-<nav id="mobileStudentAppDock" class="mobileStudentAppDock" aria-label="Student quick navigation">
-      <div class="mobileStudentDockSearch m74HeaderSearch">
-        <input id="mobileStudentSearchInput" placeholder="Type your Gakusei ID number..." autocomplete="off" aria-label="Type your Gakusei ID number...">
-        <button id="mobileStudentSearchButton" type="button" onclick="searchGakuseiFromMobileHeader()" aria-label="Search student">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.8"></circle><path d="m14.9 14.9 4.6 4.6"></path></svg><span>SEARCH</span>
-        </button>
-      </div>
-      <div class="mobileStudentDockNav">
-        <button class="mobileDockItem mobileDockHome" type="button" onclick="goHome()" aria-label="Home">
-          <span class="mobileDockIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.8 10.7 12 4l8.2 6.7v8.1a1.2 1.2 0 0 1-1.2 1.2h-4.3v-6.1H9.3V20H5a1.2 1.2 0 0 1-1.2-1.2z"/></svg></span><span class="mobileDockLabel">HOME</span>
-        </button>
-        <button class="mobileDockItem" type="button" onclick="openNenseiRecapFromMenu()" aria-label="Nensei Recap">
-          <span class="mobileDockIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v13H4z"/><path d="M7.2 9h9.6M7.2 12h9.6M7.2 15h6.1"/></svg></span><span class="mobileDockLabel">NENSEI<br>RECAP</span>
-        </button>
-        <button class="mobileDockItem" type="button" onclick="openPromotionRecapFromMenu()" aria-label="Nensei Promotion Recap">
-          <span class="mobileDockIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 15 9l6 .9-4.4 4.2 1 5.9-5.6-2.8L6.4 20l1-5.9L3 9.9 9 9z"/></svg></span><span class="mobileDockLabel">PROMOTION<br>RECAP</span>
-        </button>
-        <button id="mobileStudentDockLogout" class="mobileDockItem mobileDockLogout hidden" type="button" onclick="studentLogout()" aria-label="Log out Gakusei session">
-          <span class="mobileDockIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5.8A1.8 1.8 0 0 0 4 5.8v12.4A1.8 1.8 0 0 0 5.8 20H10"></path><path d="M14 8l4 4-4 4"></path><path d="M18 12H9"></path></svg></span><span class="mobileDockLabel">LOG<br>OUT</span>
-        </button>
-      </div>
-    </nav>
+      <section class="apScreen apAccount" data-ap-screen="account" aria-label="Account" hidden>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Account</h1></header>
+        <div id="apAccountBody"></div>
+        <div id="apAdminSlot"></div>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
+      </section>
+
+      <section id="apStudent" class="apScreen apStudent" data-ap-screen="student" aria-label="Student record" hidden>
+        <i id="asTop" class="asTop" aria-hidden="true"></i>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><button id="asTranscript" class="apLink" type="button" disabled>See Transcript</button></header>
+        <div class="asHead">
+          <span id="asLogo" class="asLogo" aria-hidden="true"></span>
+          <div id="asPhoto" class="apPhoto asPhoto"></div>
+          <div class="asWho">
+            <h1 id="asName"></h1>
+            <p id="asKanji" class="asKanjiName" lang="ja"></p>
+            <p id="asFacts" class="asFacts"></p>
+          </div>
+        </div>
+        <div id="asTiles" class="asTiles"></div>
+        <div id="asJourney" class="asJourney"></div>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
+        <div id="asMascot" class="asMascot" aria-hidden="true"></div>
+      </section>
+
+      <div id="apPages"></div>
+      <div id="phoneToast" class="phoneToast" role="status" aria-live="polite"></div>
+    </div>
 
     <div id="dormMascotStage" class="dormMascotStage hidden" aria-hidden="true">
       <div class="dormMascotPerspective"><div id="dormMascotBody" class="dormMascotBody"></div></div>
@@ -375,9 +275,9 @@
             <div class="sectionHeader"><h3 class="sectionTitle">Student Point Log</h3><div id="semesterBadge" class="semesterBadge">CURRENT SEMESTER</div></div>
             <div class="semesterNote">Only point logs from the current semester are displayed.</div>
             <div class="totals">
-              <div class="total gp"><div class="totalLabel">Total GP Earned</div><div id="totalGp" class="totalValue">0GP</div></div>
-              <div class="total rp"><div class="totalLabel">Total RP Earned</div><div id="totalRp" class="totalValue">0RP</div></div>
-              <div class="total fhp"><div class="totalLabel">Total FHP Earned</div><div id="totalFhp" class="totalValue">0FHP</div></div>
+              <div class="total gp"><div class="totalLabel">Total GP</div><div id="totalGp" class="totalValue">0GP</div></div>
+              <div class="total rp"><div class="totalLabel">Total RP</div><div id="totalRp" class="totalValue">0RP</div></div>
+              <div class="total fhp"><div class="totalLabel">Total FHP</div><div id="totalFhp" class="totalValue">0FHP</div></div>
             </div>
             <div class="logBar"><span>Current Semester Activity</span><span id="pointUpdated" class="updated"></span></div>
             <div id="pointLogs" class="pointLogs"><div class="empty">No point log loaded.</div></div>
@@ -391,8 +291,22 @@
 
   <div id="nenseiModal" class="modal hidden">
     <div class="modalCard nenseiModalCard">
-      <div class="modalHeader"><div><h2 class="modalTitle">NENSEI RECAP</h2><div id="nenseiModalSub" class="modalSubtitle"></div></div><div class="modalButtons"><button class="download" type="button" onclick="openNenseiDocumentReview()">VIEW FULL DETAIL</button><button type="button" onclick="closeNenseiRecap()">CLOSE</button></div></div>
+      <div class="modalHeader"><div><h2 class="modalTitle">Nensei Recap</h2><div id="nenseiModalSub" class="modalSubtitle"></div></div><div class="modalButtons"><button class="download" type="button" onclick="openNenseiDocumentReview()">VIEW FULL DETAIL</button><button type="button" onclick="closeNenseiRecap()">CLOSE</button></div></div>
       <div id="nenseiContent"><div class="empty">Loading...</div></div>
+    </div>
+  </div>
+
+  <div id="graduatedModal" class="gradModal hidden" role="dialog" aria-modal="true" aria-labelledby="graduatedModalTitle">
+    <div class="gradCard">
+      <header class="gradHeader">
+        <div>
+          <div class="gradEyebrow" lang="ja">卒業生名簿</div>
+          <h2 id="graduatedModalTitle" class="gradTitle">Graduated Gakusei</h2>
+          <p id="graduatedModalSub" class="gradSub">Alumni register by graduation cohort</p>
+        </div>
+        <button id="graduatedModalClose" class="gradClose" type="button" onclick="closeGraduatedGakusei()">CLOSE</button>
+      </header>
+      <div id="graduatedContent" class="gradContent"></div>
     </div>
   </div>
 
@@ -400,7 +314,7 @@
     <div class="modalCard promotionModalCard">
       <div class="modalHeader">
         <div>
-          <h2 class="modalTitle">NENSEI PROMOTION RECAP</h2>
+          <h2 class="modalTitle">Nensei Promotion Recap</h2>
           <div id="modalSub" class="modalSubtitle">Choose a published Academic Record semester.</div>
         </div>
         <div class="modalButtons">
@@ -441,7 +355,7 @@
       <div class="adminModalHeader">
         <div>
           <div class="adminModalEyebrow">MAHOUTOKORO • RESTRICTED ACCESS</div>
-          <h2 id="adminModalTitle" class="adminModalTitle">ADMINISTRATOR CONTROL</h2>
+          <h2 id="adminModalTitle" class="adminModalTitle">Administrator Control</h2>
           <p id="adminModalSubtitle" class="adminModalSubtitle">Academic Records publication management</p>
         </div>
         <button class="adminModalClose" type="button" onclick="closeAdminPanel()">CLOSE</button>
@@ -455,7 +369,7 @@
           <p>Enter the administrator password to manage Academic Records publication.</p>
         </div>
         <form class="adminLoginForm" onsubmit="adminLogin(event)">
-          <label for="adminPasswordInput">ADMIN PASSWORD</label>
+          <label for="adminPasswordInput">Admin password</label>
           <div class="adminPasswordRow">
             <input id="adminPasswordInput" type="password" autocomplete="current-password" placeholder="Enter administrator password" aria-label="Administrator password">
             <button class="passwordVisibilityButton adminPasswordVisibilityButton" type="button" onclick="togglePasswordVisibility('adminPasswordInput',this)" aria-label="Show password" aria-pressed="false">
@@ -528,6 +442,7 @@
           </div>
         </div>
       </div>
+      <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
     </div>
   </div>
 
@@ -537,16 +452,16 @@
       <div class="studentLoginHeader">
         <div>
           <div class="studentLoginEyebrow">MAHOUTOKORO • GAKUSEI AUTHENTICATION</div>
-          <h2 id="studentLoginModalTitle">GAKUSEI LOGIN</h2>
+          <h2 id="studentLoginModalTitle">Gakusei Login</h2>
           <p>Login with the ID and password registered in the school system. SOA access is available only on your own student record.</p>
         </div>
         <button class="studentLoginClose" type="button" onclick="closeStudentLoginModal()" aria-label="Close student login">CLOSE</button>
       </div>
 
       <form id="studentLoginForm" class="studentLoginForm" onsubmit="studentLogin(event)">
-        <label for="studentLoginIdInput">GAKUSEI ID</label>
+        <label for="studentLoginIdInput">Gakusei ID</label>
         <input id="studentLoginIdInput" type="text" autocomplete="username" placeholder="Enter your Gakusei ID" aria-label="Gakusei ID">
-        <label for="studentLoginPasswordInput">PASSWORD</label>
+        <label for="studentLoginPasswordInput">Password</label>
         <div class="studentPasswordField">
           <input id="studentLoginPasswordInput" type="password" autocomplete="current-password" placeholder="Enter your password" aria-label="Gakusei password">
           <button class="passwordVisibilityButton studentPasswordVisibilityButton" type="button" onclick="togglePasswordVisibility('studentLoginPasswordInput',this)" aria-label="Show password" aria-pressed="false">
@@ -568,6 +483,7 @@
         </div>
         <button id="studentLogoutButton" class="studentLogoutButton" type="button" onclick="studentLogout()">LOG OUT</button>
       </div>
+      <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
     </div>
   </div>
 
@@ -587,6 +503,7 @@
       </div>
       <div id="documentReviewViewport" class="documentReviewViewport">
         <div id="documentReviewPages" class="documentReviewPages"></div>
+        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
       </div>
     </div>
   </div>
@@ -595,19 +512,20 @@
     <div class="devotedFileCard">
       <div class="devotedFileHeader">
         <div>
-          <div class="devotedFileEyebrow">7 NENSEI • GRADUATED RECORD</div>
-          <h2 id="devotedFileModalTitle" class="devotedFileTitle">DEVOTED STUDENT KŌRON</h2>
+          <div class="devotedFileEyebrow"><span class="jpYear" lang="ja">7年生</span> • GRADUATED RECORD</div>
+          <h2 id="devotedFileModalTitle" class="devotedFileTitle">Devoted Student Kōron</h2>
           <div class="devotedFileNotice">Kōron preview only. This page does not provide a download action.</div>
         </div>
         <button class="devotedFileClose" type="button" onclick="closeDevotedStudentFile()">CLOSE</button>
       </div>
       <div id="devotedFileViewer" class="devotedFileViewer"></div>
+      <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
     </div>
   </div>
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20260911-v157-transcript-supplement-paging" defer></script>
+    <script src="./script.js?v=20261222-v173-house-colours" defer></script>
 
 </body>
 </html>
