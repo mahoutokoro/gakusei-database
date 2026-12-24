@@ -12,10 +12,14 @@ const GakuseiDataService = (() => {
     MASTER_SHEET: 'PENDATAAN GAKUSEI',
     GRADUATED_SHEET: 'GRADUATED',
     LEAVE_SHEET: 'CUTI',
+    /* written by Foto_dan_Teks.gs; both may be missing */
+    OWN_PHOTO_SHEET: 'FOTO SISWA',
+    SITE_TEXT_SHEET: 'SITE TEXT',
     JOB_SHEET: 'PEKERJAAN GAKUSEI & CITIZEN',
 
-    FINANCE_SPREADSHEET_ID: '1RpC0wRpZCSpQUWKUxau8j1VxbpwGfCq-nxt6a8Oj9JY',
-    FINANCE_SHEET: 'MASTER SALDO',
+    /* MASTER DATA: column C = ID, column H = BALANCE */
+    FINANCE_SPREADSHEET_ID: '1B2JX2vPdMMxY8v-ZEkfnSxETpCc5A431qyi15CwLjbg',
+    FINANCE_SHEET: 'MASTER DATA',
 
     JMC_RESIDENT_SPREADSHEET_ID: '1EY8gM_rltXstmQtQzEMu9k1Tr3pH6kmzBKQVhfO6w4U',
     JMC_RESIDENT_SHEET: 'MASTER DATA',
@@ -50,7 +54,7 @@ const GakuseiDataService = (() => {
      */
     ACADEMIC_SHEET_NAMES: [],
     ACADEMIC_PROBE_START: 1,
-    ACADEMIC_PROBE_MAX: 200,
+    ACADEMIC_PROBE_MAX: 999,
 
     /*
      * Semester 1-20 sudah merupakan timeline A.R. yang diketahui ada
@@ -59,23 +63,11 @@ const GakuseiDataService = (() => {
      * tahap pembacaan data, walaupun request discovery GViz gagal sesaat atau
      * template semester terbaru belum lolos fingerprint/header probe.
      *
-     * PENTING: nilai ini harus dinaikkan lagi setiap kali tab semester baru
-     * dibuat di spreadsheet (mis. jadi 21 saat "21 A.R." dibuat). Selama
-     * nilai ini tertinggal dari tab yang sebenarnya ada (seperti sebelumnya
-     * tertahan di 17 padahal tab sudah sampai 20), semester-semester yang
-     * lebih baru dari nilai ini ikut memakai jalur resolver/unbounded-range
-     * yang lebih berat pada SETIAP pencarian siswa, membebani kuota request
-     * ke Google dan berisiko membuat semester paling akhir gagal dimuat
-     * secara acak (termasuk semester yang seharusnya sudah baseline, seperti
-     * 17 A.R., karena request-nya ikut bersaing dengan request resolver
-     * semester-semester lain yang seharusnya sudah tidak butuh resolver).
-     *
-     * Semester setelah baseline tetap ditemukan otomatis, tetapi hanya dengan
-     * tail-scan kecil setelah semester terakhir yang sudah diketahui. Ini jauh
-     * lebih ringan daripada memindai 1..40 pada setiap refresh discovery.
+     * V175: angka ini TIDAK perlu dinaikkan lagi. Tab setelah 20 A.R. dicari
+     * terus sampai benar-benar habis (lihat discoverAcademicSheets), jadi
+     * cukup buat tab "27 A.R.", "28 A.R.", dan seterusnya di spreadsheet.
      */
     ACADEMIC_KNOWN_LATEST_SEMESTER: 20,
-    ACADEMIC_FORWARD_LOOKAHEAD: 8,
     ACADEMIC_TAIL_MISS_LIMIT: 2,
     ACADEMIC_PROBE_RANGE: 'A1:AJ220',
     ACADEMIC_SCAN_CONCURRENCY: 2,
@@ -197,7 +189,7 @@ const GakuseiDataService = (() => {
           financeBalance,
           studentPoint,
           idCard: buildMediaInfo(master.idCardValue, 'w1600'),
-          foto: buildMediaInfo(master.photoValue, 'w1200'),
+          foto: buildPhotoInfo(master.studentId, master.photoValue, 'w1200'),
           generatedAt: Date.now()
         }
       };
@@ -345,6 +337,10 @@ const GakuseiDataService = (() => {
         )
       : [];
 
+    const unrecordedAchievements = normalizedMode === 'transcript'
+      ? await readUnrecordedAchievements(academicData, master)
+      : [];
+
     const fileName = normalizedMode === 'transcript'
       ? `MAHOUTOKORO_ACADEMIC_TRANSCRIPT_${master.studentId}.pdf`
       : `MAHOUTOKORO_STUDENT_ACADEMIC_RECORD_${master.studentId}_${records[0].sheetName}.pdf`;
@@ -367,6 +363,7 @@ const GakuseiDataService = (() => {
       },
       records,
       contributions,
+      unrecordedAchievements,
       matchedRecordCount: available.length,
       totalTimelineCount: available.length,
       /*
@@ -383,7 +380,7 @@ const GakuseiDataService = (() => {
         const dormLogoUrls = dorm.code && CONFIG.DORMS[dorm.code]
           ? makeDriveImageUrls(CONFIG.DORMS[dorm.code].logoId, 'w1000')
           : [];
-        const photoMedia = buildMediaInfo(master.photoValue, 'w1600');
+        const photoMedia = buildPhotoInfo(master.studentId, master.photoValue, 'w1600');
         const headmasterStampUrls = makeDriveImageUrls(CONFIG.HEADMASTER_STAMP_ID, 'w1000');
         const studentAffairsStampUrls = makeDriveImageUrls(CONFIG.STUDENT_AFFAIRS_STAMP_ID, 'w1000');
 
@@ -406,7 +403,7 @@ const GakuseiDataService = (() => {
   async function getCurrentNenseiRecap() {
     try {
       /*
-       * NENSEI RECAP memakai database siswa utama, bukan sheet academic.
+       * ALL GAKUSEI memakai database siswa utama, bukan sheet academic.
        * Sumber grade adalah kolom G pada PENDATAAN GAKUSEI. Karena range
        * master dimulai dari kolom C, nilai kolom G tersimpan sebagai row[4]
        * dan tersedia sebagai master.currentGrade.
@@ -438,10 +435,11 @@ const GakuseiDataService = (() => {
           usernameXLink: master.usernameXLink || '',
           asrama: dorm.name,
           dormCode: dorm.code || '',
-          photoUrls: buildMediaInfo(master.photoValue, 'w240').previewUrls || [],
+          photoUrls: buildPhotoInfo(studentId, master.photoValue, 'w240').previewUrls || [],
           crestUrls: buildMediaInfo(dorm.logoUrl, 'w160').previewUrls || [],
           nensei,
           nenseiLabel: nensei ? `${nensei} NENSEI` : 'NENSEI NOT DETECTED',
+          studentRank: master.currentRank || '-',
           statusCode: status.code || 'ACTIVE',
           statusLabel: status.label || 'ACTIVE'
         });
@@ -501,7 +499,7 @@ const GakuseiDataService = (() => {
     } catch (error) {
       return {
         success: false,
-        message: `Nensei recap tidak dapat dimuat: ${error.message || error}`
+        message: `Daftar siswa tidak dapat dimuat: ${error.message || error}`
       };
     }
   }
@@ -642,7 +640,7 @@ const GakuseiDataService = (() => {
           namaKanji: master.namaKanji || '-',
           asrama: dorm.name,
           dormCode: dorm.code || '',
-          photoUrls: buildMediaInfo(master.photoValue, 'w240').previewUrls || [],
+          photoUrls: buildPhotoInfo(studentId, master.photoValue, 'w240').previewUrls || [],
           crestUrls: buildMediaInfo(dorm.logoUrl, 'w160').previewUrls || [],
           nenseiLabel: nenseiByRow[index]
             ? `${nenseiByRow[index]} NENSEI`
@@ -692,6 +690,12 @@ const GakuseiDataService = (() => {
         semesterTitle: selectedSheet,
         semesterNumber: extractSemesterNumber(selectedSheet),
         generatedAt: formatDateTime(new Date()),
+        generatedDateLatin: formatDateLong(new Date()),
+        assets: {
+          headerLogoUrls: makeDriveImageUrls(CONFIG.HEADER_LOGO_ID, 'w1000'),
+          headmasterStampUrls: makeDriveImageUrls(CONFIG.HEADMASTER_STAMP_ID, 'w1000'),
+          studentAffairsStampUrls: makeDriveImageUrls(CONFIG.STUDENT_AFFAIRS_STAMP_ID, 'w1000')
+        },
         summary,
         rows
       };
@@ -730,7 +734,8 @@ const GakuseiDataService = (() => {
         spreadsheetId: CONFIG.MASTER_SPREADSHEET_ID,
         sheet: CONFIG.GRADUATED_SHEET,
         range: 'D2:R'
-      }), { display: [], raw: [] })
+      }), { display: [], raw: [] }),
+      ownPhotosSoon()
     ]);
 
     const masterIndex = masterTable.display.findIndex(row => idsMatch(row[2], requestedId));
@@ -865,18 +870,18 @@ const GakuseiDataService = (() => {
 
   
 async function getMasterStudentMap() {
-  const table = await fetchTable({
+  const [table] = await Promise.all([fetchTable({
     spreadsheetId: CONFIG.MASTER_SPREADSHEET_ID,
     sheet: CONFIG.MASTER_SHEET,
     range: 'C2:N'
-  });
+  }), ownPhotosSoon()]);
   const map = {};
   table.display.forEach((displayRow, index) => {
     const rawRow = table.raw[index] || [];
     const id = normalizeId(displayRow[2]);
     if (!id) return;
     const xProfile = buildXProfile(displayRow[3] || '');
-    const photoMedia = buildMediaInfo(chooseCellValue(displayRow[11], rawRow[11]), 'w1200');
+    const photoMedia = buildPhotoInfo(id, chooseCellValue(displayRow[11], rawRow[11]), 'w1200');
     const dorm = getDormById(id, displayRow[6] || '');
     map[id] = {
       namaLatin: displayRow[0] || '-',
@@ -1022,7 +1027,7 @@ function getDormById(id, fallbackDormName) {
     const table = await fetchTable({
       spreadsheetId: CONFIG.FINANCE_SPREADSHEET_ID,
       sheet: CONFIG.FINANCE_SHEET,
-      range: 'D2:F'
+      range: 'C2:H'
     });
 
     const candidates = [id, fallbackId]
@@ -1032,8 +1037,9 @@ function getDormById(id, fallbackDormName) {
     for (const candidate of candidates) {
       const found = table.display.find(row => idsMatch(row[0], candidate));
       if (!found) continue;
-      const balance = String(found[2] == null ? '' : found[2]).trim();
-      return balance || (emptyWhenMissing ? '' : '-');
+      const balance = String(found[5] == null ? '' : found[5]).trim();
+      /* an alumnus with an empty row can still have a balance under the JMC ID */
+      if (balance) return balance;
     }
 
     return emptyWhenMissing ? '' : '-';
@@ -1215,6 +1221,8 @@ function getDormById(id, fallbackDormName) {
           photoUrl: master.photoPreviewUrl || '',
           photoUrls: Array.isArray(master.photoPreviewUrls) ? master.photoPreviewUrls : [],
           totalGp: gpByStudent.has(studentId) ? gpByStudent.get(studentId) : 0,
+          /* rank: the place by GP; studentRank: the rank written in the sheet */
+          studentRank: master.currentRank || '-',
           rank: 0
         }))
         .sort((a, b) =>
@@ -1298,8 +1306,9 @@ function getDormById(id, fallbackDormName) {
           if (!row.photoValue && masterMap[row.nomorId]) row.photoValue = masterMap[row.nomorId].photoValue || '';
         });
       }
+      await ownPhotosSoon();
       rows.forEach(row => {
-        row.photoUrls = buildMediaInfo(row.photoValue, 'w240').previewUrls || [];
+        row.photoUrls = buildPhotoInfo(row.nomorId, row.photoValue, 'w240').previewUrls || [];
         delete row.photoValue;
       });
 
@@ -1521,6 +1530,62 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
     });
 
     return safeRecords;
+  }
+
+  /*
+   * V174 — achievements that have no Academic Record to sit on.
+   * A student who has finished 6 Nensei has no row in the later A.R. value
+   * sheets, but can still earn achievements there. Those tabs of the
+   * achievement spreadsheet are read directly and returned separately: they
+   * belong to the Academic Transcript only, not to the semester timeline.
+   */
+  async function readUnrecordedAchievements(academicData, master) {
+    const recorded = ((academicData && academicData.records) || [])
+      .filter(record => record && record.recordType !== 'GRADUATED_DEVOTED')
+      .map(record => ({
+        number: extractSemesterNumber(record.sheetName || record.semesterTitle),
+        nensei: Number(record.nensei) || 0,
+        promoted: /\bPROMOTED\b|\bNAIK\b|LULUS KE TINGKAT/i.test(String(record.gradeStatus || ''))
+      }))
+      .filter(record => record.number >= 0)
+      .sort((a, b) => a.number - b.number);
+    const latest = extractSemesterNumber(academicData && academicData.latestSemesterTitle);
+    if (latest < 0) return [];
+
+    const known = new Set(recorded.map(record => record.number));
+    const missing = [];
+    for (let number = Math.max(1, recorded.length ? recorded[0].number - 1 : 1); number <= latest; number++) {
+      if (!known.has(number)) missing.push(number);
+    }
+
+    /* 7 Nensei once the records have ended there, otherwise the year the
+       student was in at that time. */
+    const last = recorded[recorded.length - 1];
+    const currentLevel = master.isGraduated ? 7 : extractMasterGradeNensei(master.currentGrade);
+    const levelAt = number => {
+      const before = recorded.filter(record => record.number < number && record.nensei).pop();
+      const reached = before ? before.nensei + (before.promoted ? 1 : 0) : 0;
+      if (!last || number > last.number) return Math.min(7, Math.max(reached, currentLevel));
+      return Math.min(7, reached || recorded[0].nensei);
+    };
+
+    const found = await mapLimit(missing, 4, async number => {
+      try {
+        return (await readSemesterAchievements(`${number} A.R.`, master.studentId, false))
+          .map(item => ({
+            ...item,
+            semesterNumber: number,
+            nensei: `${levelAt(number) || 7} NENSEI`
+          }));
+      } catch (error) {
+        console.warn(
+          '[Mahoutokoro Achievements] Achievements outside the Academic Record could not be loaded.',
+          { semester: number, studentId: master.studentId, message: error && error.message || String(error) }
+        );
+        return [];
+      }
+    });
+    return found.reduce((all, items) => all.concat(items || []), []);
   }
 
   async function readSemesterAchievements(sheetName, studentId, bypassCache = false) {
@@ -2058,7 +2123,7 @@ async function discoverAcademicSheets(forceRefresh = false) {
 
   academicSheetPromise = (async () => {
     const storageKey =
-      `mahoutokoro-ar-sheets-v11-ar17-feed-fallback-${CONFIG.ACADEMIC_SPREADSHEET_ID}`;
+      `mahoutokoro-ar-sheets-v12-open-ended-${CONFIG.ACADEMIC_SPREADSHEET_ID}`;
 
     const configured = CONFIG.ACADEMIC_SHEET_NAMES
       .map(name => String(name || '').trim())
@@ -2136,59 +2201,73 @@ async function discoverAcademicSheets(forceRefresh = false) {
     }
 
     /*
-     * Cari semester BARU hanya setelah nomor terakhir yang sudah diketahui.
-     * Berhenti setelah beberapa nomor berurutan tidak ditemukan. Karena nama
-     * semester berurutan, ini cukup untuk menemukan 18, 19, dst. tanpa scan
-     * penuh 1..40 dan tanpa memperlambat loading Academic Records.
+     * V175 — cari semester baru mulai dari nomor setelah yang terakhir
+     * diketahui, dan terus maju selama tab berikutnya masih ada. Berhenti
+     * hanya setelah beberapa nomor berurutan memang tidak ada, jadi jumlah
+     * semester tidak dibatasi. Beberapa nomor diperiksa sekaligus supaya
+     * pengunjung baru tidak menunggu lebih lama saat semester makin banyak.
+     *
+     * Untuk tab yang belum ada, Google mengirim isi tab paling depan
+     * ("TABULASI NILAI AKHIR", template kosong berbentuk sheet nilai).
+     * Sidik jari template itu yang menandai akhir pencarian.
      */
-    const invalidFingerprint = await getInvalidAcademicProbeFingerprint();
-    const latestKnown = Math.max(0, ...foundByNumber.keys());
-    const tailEnd = Math.min(
-      CONFIG.ACADEMIC_PROBE_MAX,
-      latestKnown + CONFIG.ACADEMIC_FORWARD_LOOKAHEAD
-    );
-
-    let consecutiveMisses = 0;
-
-    for (let number = latestKnown + 1; number <= tailEnd; number++) {
-      let found = null;
-
-      /*
-       * Format resmi semester proyek adalah "N A.R.". Kandidat kanonis dicoba
-       * pertama agar satu semester baru hanya membutuhkan satu request pada
-       * jalur normal. Variasi nama hanya dicoba bila kandidat kanonis gagal
-       * dan belum mencapai batas miss berurutan.
-       */
-      const candidates = buildAcademicSheetNameCandidates(number);
-      for (let index = 0; index < candidates.length; index++) {
-        const candidate = candidates[index];
-        const probe = await probeAcademicSheet(
-          candidate,
-          invalidFingerprint,
-          false
-        );
-
-        if (probe) {
-          found = probe;
-          break;
-        }
-
-        /*
-         * Jangan menghabiskan empat request untuk nomor semester yang memang
-         * belum ada. Variasi nama hanya relevan untuk data historis yang sudah
-         * tersimpan; semester baru mengikuti format kanonis proyek.
-         */
-        break;
-      }
-
-      if (found) {
-        foundByNumber.set(number, found.name);
-        consecutiveMisses = 0;
-      } else {
-        consecutiveMisses++;
-        if (consecutiveMisses >= CONFIG.ACADEMIC_TAIL_MISS_LIMIT) break;
-      }
+    let invalidFingerprint = await getInvalidAcademicProbeFingerprint();
+    if (!invalidFingerprint) {
+      academicInvalidFingerprintPromise = null;
+      invalidFingerprint = await getInvalidAcademicProbeFingerprint();
     }
+
+    const missLimit = Math.max(1, Number(CONFIG.ACADEMIC_TAIL_MISS_LIMIT) || 1);
+    const probed = new Map();
+    const unreadable = [];
+    let next = Math.max(0, ...foundByNumber.keys()) + 1;
+    let consecutiveMisses = 0;
+    let windowSize = Math.max(2, missLimit);
+
+    /* Bila sidik jari template gagal dimuat, isi yang sama persis pada
+       beberapa nomor berarti template itu, bukan semester. */
+    const isRepeated = fingerprint => !invalidFingerprint &&
+      Array.from(probed.values()).filter(value => value === fingerprint).length > 1;
+
+    while (consecutiveMisses < missLimit && next <= CONFIG.ACADEMIC_PROBE_MAX) {
+      const numbers = [];
+      while (numbers.length < windowSize && next <= CONFIG.ACADEMIC_PROBE_MAX) numbers.push(next++);
+
+      const probes = await mapLimit(numbers, 4, async number => {
+        const name = `${number} A.R.`;
+        const first = await probeAcademicSheet(name, invalidFingerprint, false);
+        if (!first || !first.failed) return first;
+        await delayService(400);
+        return probeAcademicSheet(name, invalidFingerprint, false);
+      });
+      numbers.forEach((number, index) => {
+        const probe = probes[index];
+        if (probe && !probe.failed) probed.set(number, probe.fingerprint);
+      });
+
+      for (let index = 0; index < numbers.length && consecutiveMisses < missLimit; index++) {
+        const probe = probes[index];
+        if (probe && !probe.failed && !isRepeated(probe.fingerprint)) {
+          foundByNumber.set(numbers[index], probe.name);
+          consecutiveMisses = 0;
+        } else {
+          if (probe && probe.failed) unreadable.push(numbers[index]);
+          consecutiveMisses++;
+        }
+      }
+      windowSize = 4;
+    }
+
+    probed.forEach((fingerprint, number) => {
+      if (isRepeated(fingerprint)) foundByNumber.delete(number);
+      else if (foundByNumber.has(number)) academicResolvedSheetNames.set(number, foundByNumber.get(number));
+    });
+
+    /* Tab yang gagal dibaca tetapi diikuti semester lain pasti ada. */
+    const latestFound = Math.max(0, ...foundByNumber.keys());
+    unreadable.forEach(number => {
+      if (number < latestFound) foundByNumber.set(number, `${number} A.R.`);
+    });
 
     const output = buildOutput();
 
@@ -2196,7 +2275,8 @@ async function discoverAcademicSheets(forceRefresh = false) {
       try {
         localStorage.setItem(storageKey, JSON.stringify({
           names: output,
-          savedAt: Date.now()
+          /* gangguan jaringan: cari lagi pada kunjungan berikutnya */
+          savedAt: unreadable.length ? 0 : Date.now()
         }));
       } catch (error) {}
     }
@@ -2341,7 +2421,7 @@ async function discoverAcademicSheets(forceRefresh = false) {
         fingerprint
       };
     } catch (error) {
-      return null;
+      return { failed: true };
     }
   }
 
@@ -3169,6 +3249,89 @@ function detectTaNenseiFromAcademicBlock(displayValues, studentRowIndex, semeste
     return { username: text, url: '' };
   }
 
+  /* V189 — photos the students chose themselves. They lie on top of the
+     original from the master sheet; without an entry the original is shown,
+     and it also takes over when the chosen file cannot be loaded. */
+  const ownPhotos=new Map(),ownPhotoNotes=new Map();
+  let ownPhotosKnown=false,ownPhotosAt=0,ownPhotosPending=null;
+  const OWN_PHOTO_HOLD_MS=180000,OWN_PHOTO_RETRY_MS=300000;
+  const trustedPhotoUrl=value=>{
+    const text=String(value||'').trim();
+    return /^https:\/\/([a-z0-9-]+\.github\.io|raw\.githubusercontent\.com|drive\.google\.com|lh3\.googleusercontent\.com)\/[^\s"'<>]+$/i.test(text)?text:'';
+  };
+  function ownPhotoEntry(id,name,photo,thumb,files,updatedAt){
+    const full=trustedPhotoUrl(photo);
+    if(!id||!full)return null;
+    let spare={};
+    try{spare=JSON.parse(files||'{}')||{}}catch(error){}
+    const raw=trustedPhotoUrl(spare.raw),paths=Array.isArray(spare.github)?spare.github:[];
+    return{id,name:String(name||''),photo:full,thumb:trustedPhotoUrl(thumb)||full,updatedAt:String(updatedAt||''),
+      rawPhoto:raw&&paths[0]?trustedPhotoUrl(raw+paths[0]):'',rawThumb:raw&&paths[1]?trustedPhotoUrl(raw+paths[1]):''};
+  }
+  function holdOwnPhotos(){
+    const now=Date.now();
+    ownPhotoNotes.forEach((note,id)=>{
+      if(now-note.at>OWN_PHOTO_HOLD_MS)ownPhotoNotes.delete(id);
+      else if(note.entry)ownPhotos.set(id,note.entry);
+      else ownPhotos.delete(id);
+    });
+  }
+  function loadOwnPhotos(fresh=false){
+    if(!fresh&&ownPhotosAt&&Date.now()-ownPhotosAt<(ownPhotosKnown?CONFIG.CACHE_TTL_MS:OWN_PHOTO_RETRY_MS))return Promise.resolve(ownPhotosKnown);
+    if(!ownPhotosPending)ownPhotosPending=(async()=>{
+      try{
+        const table=await fetchTable({spreadsheetId:CONFIG.MASTER_SPREADSHEET_ID,sheet:CONFIG.OWN_PHOTO_SHEET,range:'A1:F',maxAttempts:1,bypassCache:true});
+        const rows=table.display||[],head=(rows[0]||[]).map(value=>String(value||'').trim().toUpperCase());
+        /* a missing tab makes Google answer with another one, so the heading decides */
+        ownPhotosKnown=head[0]==='GAKUSEI ID'&&head[2]==='PHOTO'&&head[3]==='SMALL PHOTO';
+        ownPhotos.clear();
+        if(ownPhotosKnown)rows.slice(1).forEach(row=>{
+          const entry=ownPhotoEntry(normalizeId(row[0]),row[1],row[2],row[3],row[4],row[5]);
+          if(entry)ownPhotos.set(entry.id,entry);
+        });
+      }catch(error){console.warn('[Mahoutokoro own photos]',error)}
+      ownPhotosAt=Date.now();
+      holdOwnPhotos();
+      ownPhotosPending=null;
+      return ownPhotosKnown;
+    })();
+    return ownPhotosPending;
+  }
+  /* the rest of the page never waits long for this */
+  const ownPhotosSoon=()=>Promise.race([loadOwnPhotos(),new Promise(resolve=>setTimeout(resolve,4000))]);
+  const ownPhoto=id=>ownPhotos.get(normalizeId(id))||null;
+  function ownPhotoUrls(entry,size){
+    const small=Number(String(size||'').replace(/\D/g,''))<=480,main=small?entry.thumb:entry.photo,raw=small?entry.rawThumb:entry.rawPhoto;
+    if(!raw)return buildMediaInfo(main,size).previewUrls;
+    /* GitHub Pages needs a minute for a new file; until then the raw address is quicker */
+    return Date.now()-(Date.parse(entry.updatedAt)||0)<OWN_PHOTO_HOLD_MS?[raw,main]:[main,raw];
+  }
+  function buildPhotoInfo(studentId,value,size){
+    const original=buildMediaInfo(value,size),entry=ownPhoto(studentId);
+    if(!entry)return original;
+    const urls=ownPhotoUrls(entry,size);
+    return{raw:entry.photo,fileId:'',url:entry.photo,previewUrl:urls[0]||'',previewUrls:urls.concat(original.previewUrls)};
+  }
+  /* what this browser has just changed counts at once, before the sheet answers with it */
+  function noteOwnPhoto(studentId,result){
+    const id=normalizeId(studentId),entry=result?ownPhotoEntry(id,'',result.photo,result.thumb,result.files,result.updatedAt||new Date().toISOString()):null;
+    if(!id)return;
+    ownPhotoNotes.set(id,{at:Date.now(),entry});
+    holdOwnPhotos();
+  }
+  const ownPhotoList=()=>Array.from(ownPhotos.values()).map(entry=>({...entry,urls:[entry.thumb,entry.rawThumb,entry.photo,entry.rawPhoto].filter(Boolean).concat(entry.rawThumb?[]:buildMediaInfo(entry.thumb,'w240').previewUrls)}))
+    .sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)));
+
+  /* wording changed by the administrator: {ready, rows:{key:value}}, or null when it could not be read */
+  async function getSiteText(fresh=false){
+    try{
+      const table=await fetchTable({spreadsheetId:CONFIG.MASTER_SPREADSHEET_ID,sheet:CONFIG.SITE_TEXT_SHEET,range:'A1:C',maxAttempts:1,bypassCache:Boolean(fresh)});
+      const list=table.display||[],head=(list[0]||[]).map(value=>String(value||'').trim().toUpperCase()),ready=head[0]==='KEY'&&head[1]==='VALUE',rows={};
+      if(ready)list.slice(1).forEach(row=>{const key=String(row[0]||'').trim();if(key)rows[key]=String(row[1]==null?'':row[1])});
+      return{ready,rows};
+    }catch(error){return null}
+  }
+
   function buildMediaInfo(value, size) {
     const raw = String(value || '').trim();
     if (!raw) {
@@ -3634,7 +3797,13 @@ function detectTaNenseiFromAcademicBlock(displayValues, studentRowIndex, semeste
     getGraduatedGakusei,
     getPromotionRecap,
     getLatestPromotionRecap,
-    getDetectedAcademicSheets
+    getDetectedAcademicSheets,
+    loadOwnPhotos,
+    ownPhotosReady: () => ownPhotosKnown,
+    ownPhoto,
+    ownPhotoList,
+    noteOwnPhoto,
+    getSiteText
   };
 })();
 
@@ -3671,6 +3840,9 @@ const AcademicPublicationControl=(()=>{
   let catalog=[];
   let adminAuthenticated=false;
   let adminPasswordMemory='';
+  /* 'admin' or 'developer'; a developer has a session of the server instead of a password */
+  let adminRole='';
+  let developerState={connected:false,adminChanged:'',firstPin:false};
   let storageMode='LOCAL TEST MODE';
   let remoteError='';
   /*
@@ -3986,6 +4158,8 @@ const AcademicPublicationControl=(()=>{
     return{
       ...source,
       records:visible,
+      unrecordedAchievements:(Array.isArray(source.unrecordedAchievements)?source.unrecordedAchievements:[])
+        .filter(item=>isPublished(Number(item.semesterNumber),latestNumber)),
       matchedRecordCount:visible.length,
       totalTimelineCount:visible.length
     };
@@ -3998,15 +4172,38 @@ const AcademicPublicationControl=(()=>{
     return Array.from(new Uint8Array(hash)).map(byte=>byte.toString(16).padStart(2,'0')).join('');
   }
 
+  /* the server decides; null when its Foto_dan_Teks.gs does not know these logins yet */
+  async function askRole(action,params){
+    if(!apiUrl())return null;
+    try{const answer=await SiteBackend.guest(action,params,40000);return answer.role?answer:null}
+    catch(error){if(/unknown/i.test(error.message))return null;throw error}
+  }
+
+  async function developerLogin(pin){
+    const answer=await askRole('developerLogin',{pin});
+    if(!answer)throw new Error('The developer area is not connected yet. Update Foto_dan_Teks.gs in Apps Script and deploy a new version.');
+    renewDeveloper(answer);
+    return true;
+  }
+  function renewDeveloper(answer){
+    adminAuthenticated=true;
+    adminRole='developer';
+    adminPasswordMemory=String(answer.token||'');
+    developerState={connected:Boolean(answer.connected),adminChanged:String(answer.adminChanged||''),firstPin:Boolean(answer.firstPin)};
+  }
+
   async function login(password){
-    const hash=await sha256(password);
-    if(hash!==ACADEMIC_PUBLICATION_CONFIG.ADMIN_PASSWORD_SHA256){
-      adminAuthenticated=false;
-      adminPasswordMemory='';
-      throw new Error('Incorrect administrator password.');
+    if(!await askRole('adminLogin',{password})){
+      const hash=await sha256(password);
+      if(hash!==ACADEMIC_PUBLICATION_CONFIG.ADMIN_PASSWORD_SHA256){
+        adminAuthenticated=false;
+        adminPasswordMemory='';
+        throw new Error('Incorrect administrator password.');
+      }
     }
 
     adminAuthenticated=true;
+    adminRole='admin';
     adminPasswordMemory=String(password||'');
 
     /*
@@ -4030,8 +4227,11 @@ const AcademicPublicationControl=(()=>{
   }
 
   function logout(){
+    if(adminRole==='developer')SiteBackend.admin('developerLogout',{}).catch(()=>{});
     adminAuthenticated=false;
+    adminRole='';
     adminPasswordMemory='';
+    developerState={connected:false,adminChanged:'',firstPin:false};
   }
 
   async function getCatalog(force=false){
@@ -4122,7 +4322,12 @@ const AcademicPublicationControl=(()=>{
     filterPdfPayload,
     login,
     logout,
+    developerLogin,
+    renewDeveloper,
+    noteDeveloper:patch=>{Object.assign(developerState,patch)},
+    developer:()=>Object.assign({},developerState),
     isAdmin:()=>adminAuthenticated,
+    isDeveloper:()=>adminAuthenticated&&adminRole==='developer',
     getAdminPasswordForBackend:()=>adminAuthenticated?adminPasswordMemory:'',
     save,
     getStorageMode:()=>storageMode,
@@ -4133,7 +4338,7 @@ const AcademicPublicationControl=(()=>{
 })();
 
 
-const AUTO_REFRESH_MS=60000;let currentStudentId='',refreshTimer=null,gpRankingTimer=null,gpRankingLoadToken=0,pdfBusy=false,promotionData=null,promotionPublishedCatalog=[],promotionCatalogLatestNumber=-1,promotionLoadToken=0,nenseiData=null,currentTheme='front',currentDocumentReview=null,academicLoadToken=0,currentAcademicReady=false,academicLoadPromise=null;
+const AUTO_REFRESH_MS=60000;let currentStudentId='',refreshTimer=null,gpRankingTimer=null,gpRankingLoadToken=0,pdfBusy=false,promotionData=null,promotionPublishedCatalog=[],promotionCatalogLatestNumber=-1,promotionLoadToken=0,currentTheme='front',currentDocumentReview=null,academicLoadToken=0,currentAcademicReady=false,academicLoadPromise=null;
 
 /* =========================================================
    V111 — GAKUSEI LOGIN + SOA FRONTEND BRIDGE
@@ -4498,12 +4703,13 @@ const StudentPortalAuth=(()=>{
 
   return{
     restore,login,logout,submitSOA,cancelSOA,refreshApplications,
-    current,isAuthenticated,matchesStudent,isSubmitted,markSubmitted,unmarkSubmitted,
+    current,token:()=>token,isAuthenticated,matchesStudent,isSubmitted,markSubmitted,unmarkSubmitted,
     findApplication,getApplications:()=>applications.slice(),getApplicationsCurrentSemester:()=>applicationsCurrentSemester
   };
 })();
 
 function syncStudentAuthUi(){
+  PhotoStudio.sync();
   const account=StudentPortalAuth.current();
   const logged=StudentPortalAuth.isAuthenticated();
   const title=$('generalStudentLoginTitle');
@@ -4542,7 +4748,7 @@ function syncGeneralLogoutOption(){
       ?'End Admin and Gakusei authenticated sessions'
       :studentActive
         ?'End the active Gakusei session'
-        :'End the active Administrator session';
+        :AcademicPublicationControl.isDeveloper()?'End the active Developer session':'End the active Administrator session';
   }
   PhoneApp.renderAccount();
 }
@@ -4550,7 +4756,7 @@ function syncGeneralLogoutOption(){
 async function logoutFromGeneralMenu(){
   closeGeneralMenu();
   const studentActive=StudentPortalAuth.isAuthenticated();
-  const adminActive=AcademicPublicationControl.isAdmin();
+  const adminActive=AcademicPublicationControl.isAdmin(),developerActive=AcademicPublicationControl.isDeveloper();
   const wasOwnRecord=studentActive&&StudentPortalAuth.matchesStudent(currentStudentId);
 
   if(studentActive){
@@ -4560,6 +4766,7 @@ async function logoutFromGeneralMenu(){
 
   if(adminActive){
     AcademicPublicationControl.logout();
+    AdminDesk.clear();
     closeAdminPanel();
     const panel=$('adminHomePanel');
     if(panel)panel.classList.add('hidden');
@@ -4577,7 +4784,7 @@ async function logoutFromGeneralMenu(){
   }else if(studentActive){
     setStatus(currentStudentId?'Gakusei session ended.':'');
   }else if(adminActive){
-    setStatus('Administrator session ended.');
+    setStatus(developerActive?'Developer session ended.':'Administrator session ended.');
   }
 }
 
@@ -4718,7 +4925,7 @@ function isSOARetainedRecord(record){
 function createSOARetainedNotice(mobile){
   const notice=document.createElement('div');
   notice.className=mobile?'m112SoaRetainedNotice':'soaRetainedNotice';
-  notice.textContent='Pada semester ini, Gakusei berstatus RETAINED, jadi tidak ada opsi SOA.';
+  notice.textContent=SiteText.get('soa.retained');
   return notice;
 }
 
@@ -5102,8 +5309,8 @@ async function cancelSOAFromAcademic(record,subject,button){
       /* ---------- Home: the gate ---------- */
       function renderHome(){
         const rows=roster(),box=$('apHomeBody');
-        const houses='<h2 class="apHead">Houses</h2><div class="apHouses">'+HOUSES.map(([key,label])=>'<button type="button" class="dorm-'+key+'" onclick="PhoneApp.ranking(\''+key+'\')"><span>'+label+'</span></button>').join('')+'</div>';
-        const head='<div class="apHead"><h2>Top of the semester</h2>'+(rows&&rows.length?'<button type="button" class="apLink" onclick="PhoneApp.ranking()">Full ranking</button>':'')+'</div>';
+        const houses='<button type="button" class="apHead apHeadGo" onclick="PhoneRoster.open(\'all\')"><h2>'+escapeHtml(SiteText.get('home.allTitle'))+'</h2><i aria-hidden="true"></i></button><div class="apHouses">'+HOUSES.map(([key,label])=>'<button type="button" class="dorm-'+key+'" onclick="PhoneRoster.open(\''+key+'\')"><span>'+label+'</span></button>').join('')+'</div>';
+        const head='<div class="apHead"><h2>'+escapeHtml(SiteText.get('home.topTitle'))+'</h2>'+(rows&&rows.length?'<button type="button" class="apLink" onclick="PhoneApp.ranking()">Full ranking</button>':'')+'</div>';
         if(!rows){put(box,head+(rosterError?rosterNotice():skeleton('podium',3))+houses);return}
         const podium=[1,0,2].filter(index=>rows[index]).map(index=>{
           const row=rows[index];
@@ -5133,7 +5340,7 @@ async function cancelSOAFromAcademic(record,subject,button){
           return words.every(word=>hay.includes(word));
         }).sort((a,b)=>fold(a.namaLatin).localeCompare(fold(b.namaLatin))||String(a.nomorId).localeCompare(String(b.nomorId)));
         const mark=row=>row.alumni&&indexHouse!=='alumni'?{right:'Alumni'}:null;
-        const recent=!search&&indexHouse==='all'?store('get').filter(item=>item&&item.nomorId).slice(0,4):[];
+        const recent=!search&&indexHouse==='all'?store('get').filter(item=>item&&item.nomorId).slice(0,4).map(item=>(rows||[]).concat(alumni||[]).find(row=>fold(row.nomorId)===fold(item.nomorId))||item):[];
         put(list,directOpen()+
           (recent.length?'<h2 class="apHead">Recently opened</h2>'+listHtml(recent):'')+
           (search?'<p class="apCount">'+(found.length?found.length+(found.length===1?' match':' matches'):'')+'</p>':'<div class="apHead"><h2>'+(indexHouse==='alumni'?'Alumni':'Students')+'</h2><span>'+found.length+'</span></div>')+
@@ -5171,7 +5378,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         const shown=rankHouse==='all'?rows:rows.filter(row=>houseOf(row)===rankHouse);
         put(box,'<p class="apPeriod">'+phonePeriodHtml(gpRankingData.semesterTitle)+'</p>'+
           (shown.length?listHtml(shown,row=>({rank:row.rank,right:phoneFigure(row.totalGpLabel||'0GP','GP')})):'<p class="apEmpty">No student point totals were found for the current semester.</p>')+
-          '<p class="apFine">Updated '+escapeHtml(gpRankingData.generatedAt||'-')+'. This ranking is determined entirely by accumulated GP and does not necessarily determine the final Best Student of the Semester result.</p>');
+          '<p class="apFine">Updated '+escapeHtml(gpRankingData.generatedAt||'-')+'. '+escapeHtml(SiteText.get('ranking.text'))+'</p>');
       }
       function filterRanking(key){rankHouse=key;renderRanking();window.scrollTo(0,0)}
 
@@ -5187,23 +5394,22 @@ async function cancelSOAFromAcademic(record,subject,button){
           '<div class="apCard apPass'+(signedIn?' is-signed':'')+'">'+
             '<span class="apSeal" lang="ja" aria-hidden="true">'+(signedIn?'認':'徒')+'</span>'+
             '<div><h2>'+(signedIn?escapeHtml(account.name||'Gakusei'):'Gakusei session')+'</h2>'+
-            '<p>'+(signedIn?escapeHtml(account.id||'')+(SOAAccessControl.isOpen()?' · SOA applications are open':' · SOA applications are closed'):'Sign in to use SOA requests on your own record.')+'</p></div>'+
+            '<p>'+(signedIn?escapeHtml(account.id||'')+(SOAAccessControl.isOpen()?' · SOA applications are open':' · SOA applications are closed'):escapeHtml(SiteText.get('login.account')))+'</p></div>'+
             (signedIn
               ?'<button type="button" class="apButton is-gold" data-open-student="'+escapeHtml(account.id||'')+'">Open my record</button>'
               :'<button type="button" class="apButton is-gold" onclick="openStudentLoginFromGeneralMenu()">Login as Gakusei</button>')+
           '</div>'+
           '<div class="apCard apLines">'+
+            (signedIn&&GakuseiDataService.ownPhotosReady()?'<button type="button" onclick="PhotoStudio.open()"><strong>'+escapeHtml(SiteText.get('photo.title'))+'</strong><em>Choose the photo on your record</em></button>':'')+
             (signedIn?'<button type="button" onclick="openStudentLoginFromGeneralMenu()"><strong>Session details</strong><em>What this session can do</em></button>':'')+
-            '<button type="button" onclick="openAdminFromGeneralMenu()"><strong>'+(admin?'Administrator control':'Login as Admin')+'</strong><em>'+(admin?'Manage Academic Records publication':'Restricted: Academic Records publication')+'</em></button>'+
+            '<button type="button" onclick="openAdminFromGeneralMenu()"><strong>'+(AcademicPublicationControl.isDeveloper()?'Developer':admin?'Admin':'Login as Admin')+'</strong><em>'+(admin?AdminDesk.summary()||'Academic Records and SOA requests':'For administrators and the developer')+'</em></button>'+
             (signedIn||admin?'<button type="button" class="is-danger" onclick="logoutFromGeneralMenu()"><strong>Log out</strong><em>End the active session</em></button>':'')+
           '</div>');
       }
 
+      /* the strip on the home page is for desktops only */
       function placeAdminPanel(){
-        const panel=$('adminHomePanel'),slot=$('apAdminSlot'),main=document.querySelector('main.shell');
-        if(!panel||!slot||!main)return;
-        if(isPhone()){if(panel.parentElement!==slot)slot.appendChild(panel)}
-        else if(panel.parentElement===slot)main.insertBefore(panel,$('phoneApp'));
+        if($('adminHomePanel'))syncAdminHomePanel();
       }
 
       /* ---------- pages and sheets that open on top ---------- */
@@ -5274,7 +5480,7 @@ async function cancelSOAFromAcademic(record,subject,button){
       /* ---------- student record ---------- */
       function find(id){
         const key=fold(id);
-        return (roster()||[]).concat(alumni||[],PhoneRegisters.rows(),store('get')).find(row=>fold(row.nomorId)===key)||null;
+        return (roster()||[]).concat(alumni||[],PhoneRegisters.rows(),GakuseiRoster.rows(),store('get')).find(row=>fold(row.nomorId)===key)||null;
       }
 
       function studentOpening(id){
@@ -5282,13 +5488,13 @@ async function cancelSOAFromAcademic(record,subject,button){
         if(!studentOpen){
           scroll[screen]=window.scrollY;
           /* a list stays where it was and returns when the record is closed */
-          pages.forEach(entry=>{entry.top=entry.element.scrollTop;entry.element.hidden=true});
+          pages.forEach(entry=>{entry.kept=[entry.element].concat(Array.from(entry.element.querySelectorAll('[data-keep-scroll]'))).map(item=>[item,item.scrollTop]);entry.element.hidden=true});
         }else pages.filter(entry=>entry.student).forEach(drop);
         studentOpen=true;
         document.body.classList.remove('has-page');
         const row=find(id);
         if(row)applyTheme(houseOf(row));
-        renderPhoneHead(row?{namaLatin:row.namaLatin,namaKanji:row.namaKanji,nomorId:row.nomorId,photo:photosOf(row),logo:row.crestUrls||row.dormLogoUrls||[],theme:houseOf(row)}:{nomorId:id},true);
+        renderPhoneHead(row?{namaLatin:row.namaLatin,namaKanji:row.namaKanji,nomorId:row.nomorId,rank:row.alumni?'':row.studentRank,photo:photosOf(row),logo:row.crestUrls||row.dormLogoUrls||[],theme:houseOf(row)}:{nomorId:id},true);
         phoneRecordWaiting();
         paint();
         window.scrollTo(0,0);
@@ -5319,7 +5525,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         paint();
         render(screen);
         window.scrollTo(0,scroll[screen]||0);
-        pages.forEach(entry=>{entry.element.hidden=false;entry.element.scrollTop=entry.top||0});
+        pages.forEach(entry=>{entry.element.hidden=false;(entry.kept||[]).forEach(([item,top])=>{item.scrollTop=top})});
         document.body.classList.toggle('has-page',Boolean(visiblePage()));
         syncGuard();
       }
@@ -5387,7 +5593,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         query.addEventListener('change',()=>{
           placeAdminPanel();
           if(isPhone()){
-            closeNenseiRecap();closePromotionRecap();closeGraduatedGakusei();
+            closePromotionRecap();closeGraduatedGakusei();
             studentOpen=Boolean(currentStudentId);
             render(screen);renderAccount();
           }else closePages();
@@ -5395,9 +5601,9 @@ async function cancelSOAFromAcademic(record,subject,button){
         });
       }
 
-      return{init,go,back,search:openSearch,submitSearch,filterIndex,filterRanking,ranking:openRanking,registers:openRegisters,renderAccount,rosterChanged,
+      return{init,go,back,search:openSearch,submitSearch,filterIndex,filterRanking,repaint:()=>{if(isPhone())render(screen)},ranking:openRanking,registers:openRegisters,renderAccount,rosterChanged,
         studentOpening,studentReady,studentFailed,studentClosed,syncGuard,closeStudent:()=>goHome(),
-        page:openPage,sheet:openSheet,closePage,list:listHtml,put,skeleton,notice,isPhone,photo:frame,sized,known,houseOf};
+        page:openPage,sheet:openSheet,layer,credit:CREDIT,closePage,list:listHtml,put,skeleton,notice,isPhone,photo:frame,sized,known,houseOf};
     })();
     window.PhoneApp=PhoneApp;
 
@@ -5419,10 +5625,6 @@ async function cancelSOAFromAcademic(record,subject,button){
         if(e.target===$('documentReviewModal'))closeDocumentReview();
       });
 
-      $('nenseiModal').addEventListener('click',e=>{
-        if(e.target===$('nenseiModal'))closeNenseiRecap();
-      });
-
       $('promotionModal').addEventListener('click',e=>{
         if(e.target===$('promotionModal'))closePromotionRecap();
       });
@@ -5440,12 +5642,14 @@ async function cancelSOAFromAcademic(record,subject,button){
         if(e.key!=='Escape')return;
         closeGeneralMenu();
         if(!$('documentReviewModal').classList.contains('hidden'))closeDocumentReview();
-        else if(!$('nenseiModal').classList.contains('hidden'))closeNenseiRecap();
         else if(!$('promotionModal').classList.contains('hidden'))closePromotionRecap();
         else if(!$('adminModal').classList.contains('hidden'))closeAdminPanel();
       });
 
       MobileSwipeApp.init();
+      SiteText.onChange(()=>{PhoneApp.repaint();PhotoStudio.sync()});
+      SiteText.start();
+      GakuseiDataService.loadOwnPhotos().then(()=>{PhotoStudio.sync();PhoneApp.renderAccount()});
       AcademicPublicationControl.ready().then(()=>syncAdminHomePanel()).catch(()=>syncAdminHomePanel());
 
       const q=new URLSearchParams(location.search);
@@ -5469,7 +5673,6 @@ async function cancelSOAFromAcademic(record,subject,button){
 
       if(refreshTimer){clearInterval(refreshTimer);refreshTimer=null}
       closeGeneralMenu();
-      closeNenseiRecap();
       closePromotionRecap();
       if(!$('documentReviewModal').classList.contains('hidden'))closeDocumentReview();
 
@@ -5578,13 +5781,11 @@ function mobileNavigate(destination){
     }
 
     function showHomeRanking(){
-      const rankingSection=$('gpRankingSection');
-      if(rankingSection)rankingSection.classList.remove('hidden');
+      ['gpRankingSection','gakuseiRoster'].forEach(id=>{const section=$(id);if(section)section.classList.remove('hidden')});
     }
 
     function hideHomeRanking(){
-      const rankingSection=$('gpRankingSection');
-      if(rankingSection)rankingSection.classList.add('hidden');
+      ['gpRankingSection','gakuseiRoster'].forEach(id=>{const section=$(id);if(section)section.classList.add('hidden')});
     }
 
     async function loadCurrentGpRanking(silent){
@@ -5607,6 +5808,8 @@ function mobileNavigate(destination){
         if(content)content.innerHTML='<div class="empty">'+escapeHtml(error.message||error)+'</div>';
         text('gpRankingUpdated','Unable to synchronize ranking.');
       }
+      /* the student list reuses the table the ranking has just loaded */
+      GakuseiRoster.refreshHome();
     }
 
     
@@ -5762,7 +5965,6 @@ function recapToolbarHtml(groupCount){
 function openStudentFromRecap(studentId){
   const id=String(studentId||'').trim();
   if(!id)return;
-  try{closeNenseiRecap()}catch(error){}
   try{closePromotionRecap()}catch(error){}
   try{closeGraduatedGakusei()}catch(error){}
   try{closeAdminPanel()}catch(error){}
@@ -5780,7 +5982,7 @@ document.addEventListener('click',event=>{
   }
   const toggle=event.target&&event.target.closest?event.target.closest('[data-recap-toggle]'):null;
   if(toggle){
-    const scope=toggle.closest('#nenseiContent,#promotionContent,#graduatedContent')||document;
+    const scope=toggle.closest('#promotionContent,#graduatedContent')||document;
     const open=toggle.getAttribute('data-recap-toggle')==='open';
     scope.querySelectorAll('details.recapGroup,details.gradWave').forEach(item=>{item.open=open});
   }
@@ -6019,6 +6221,7 @@ function startGpRankingRefresh(){
       $('resultSection').classList.remove('hidden');
       currentStudentId=d.nomorId||'';
       safeSessionSet('lastGakuseiId',currentStudentId);
+      PhotoStudio.sync();
       const url=new URL(location.href);url.searchParams.set('id',currentStudentId);safeReplaceUrl(url);
 
       startRefresh();
@@ -6113,7 +6316,7 @@ function startGpRankingRefresh(){
       if(!/^Loading /.test(message))phoneToastTimer=setTimeout(()=>toast.classList.remove('is-shown'),4800);
     }
     function renderX(username,url){const box=$('xUsername');box.innerHTML='';if(!url){box.textContent=username||'-';return}const a=document.createElement('a');a.className='xLink';a.href=url;a.target='_blank';a.rel='noopener';a.innerHTML='<span>'+escapeHtml(username||'-')+'</span><span class="xMark">𝕏</span>';box.appendChild(a)}
-    function renderBadges(status,rank){const box=$('badges');box.innerHTML='';const theme=status&&status.theme==='leave'?'leave':status&&status.theme==='graduated'?'graduated':'active';box.appendChild(badge(status&&status.label||'ACTIVE',theme));const rankText=String(rank||'').trim();if(rankText&&rankText!=='-'){const r=rankText.toLowerCase();box.appendChild(badge(rankText,r.includes('1st')?'first':r.includes('2nd')?'second':''))}}
+    function renderBadges(status,rank){const box=$('badges');box.innerHTML='';const theme=status&&status.theme==='leave'?'leave':status&&status.theme==='graduated'?'graduated':'active';box.appendChild(badge(status&&status.label||'ACTIVE',theme));box.insertAdjacentHTML('beforeend',rankBadge(rank))}
     function badge(label,cls){const e=document.createElement('span');e.className='badge '+cls;e.textContent=label;return e}
     function uniqueImageUrls(urls){return Array.from(new Set((Array.isArray(urls)?urls:[]).filter(Boolean)))}
     function loadImageFallback(img,urls,onExhausted){const candidates=uniqueImageUrls(urls);let index=0,round=0;const tryNext=()=>{if(index>=candidates.length){if(round<1&&candidates.length){/* V161 — Drive often answers 429 when many images load at once; retry the whole list once. */round++;index=0;setTimeout(tryNext,1600);return}img.onerror=null;if(typeof onExhausted==='function')onExhausted();return}img.src=cache(candidates[index++])};img.onerror=tryNext;tryNext()}
@@ -6631,7 +6834,7 @@ function startGpRankingRefresh(){
       const TOP=60;
       let SIZE=56;
       const LEDGES=[['.asTiles>*','top'],['.ajResults','top'],['.ajResult+.ajResult','top'],['.ajNote,.ajLife,.ajDevoted','top'],['.ajActions button','top'],['.ajHead','bottom'],['.apCredit','top']];
-      const SOLID='.asPhoto,.asTiles>*,.ajMark,.ajArrow,.ajActions button,.ajNote,.ajLife,.ajDevoted,.ajKoron,.ajSeals span,.soaActionCell,.soaRetainedNotice,.apEmpty,.ajEntry.is-wait>*';
+      const SOLID='.asPhoto,.asTiles>*,.ajMark,.ajArrow,.ajActions button,.ajNote,.ajLife,.ajDevoted,.ajKoron,.ajSeals span,.soaRetainedNotice,.apEmpty,.ajEntry.is-wait>*';
       const WORDS='.asWho>*,.ajHead h2,.ajHead p>*,.ajLink,.ajKanji,.ajPoints span,.ajResult>:is(span,strong,b),.ajSeals strong,.ajSeals em:not(.apHidden),.apCredit span';
       const still=window.matchMedia('(prefers-reduced-motion: reduce)');
       let running=false,timer=0,settleTimer=0,spot=null,trail=[],left=0,moves=[],observer=null;
@@ -6810,6 +7013,21 @@ function startGpRankingRefresh(){
 
     function renderDorm(dorm){const box=$('dormCrest');box.innerHTML='';const urls=uniqueImageUrls([...(Array.isArray(dorm.logoUrls)?dorm.logoUrls:[]),dorm.logoUrl]);if(urls.length){const img=new Image();img.alt=(dorm.name||'Dormitory')+' crest';img.referrerPolicy='no-referrer';box.appendChild(img);loadImageFallback(img,urls,()=>{const emblem=document.createElement('div');emblem.className='crestEmblemFallback';emblem.textContent=dorm.code||String(dorm.name||'?').slice(0,3);img.replaceWith(emblem)})}const label=document.createElement('div');label.className='crestName';label.textContent=dorm.name||'UNASSIGNED';box.appendChild(label)}
 
+    /* V197 — "1ST RANK" -> {label:'1st Rank',tone:'is-first'}; null without a rank */
+    function rankOf(value){
+      const raw=String(value||'').replace(/\s+/g,' ').trim();
+      if(!/[\p{L}\d]/u.test(raw)||/^unranked$/i.test(raw))return null;
+      const place=raw.match(/^(\d{1,3})\s*(?:st|nd|rd|th)?\s*(?:rank)?$/i),number=place?Number(place[1]):0;
+      const ending=number%100>10&&number%100<14?'th':['th','st','nd','rd'][number%10]||'th';
+      return{label:place?number+ending+' Rank':phoneCase(raw,true),tone:number===1?'is-first':number===2?'is-second':''};
+    }
+    const rankTone=value=>(rankOf(value)||{tone:''}).tone;
+    /* look: '' in the header, 'is-small' in Profile Detail */
+    function rankBadge(value,look){
+      const rank=rankOf(value);
+      return rank?'<span class="rkBadge'+(rank.tone?' '+rank.tone:'')+(look?' '+look:'')+'">'+escapeHtml(rank.label)+'</span>':'';
+    }
+
     function normalizedMobileRank(rank,isGraduated){
       const raw=String(rank||'').trim();
       if(!raw||raw==='-')return{label:isGraduated?'ALUMNI':'UNRANKED',theme:''};
@@ -6920,6 +7138,7 @@ function startGpRankingRefresh(){
       const kanji=known(info.namaKanji);
       text('asKanji',kanji);
       $('asKanji').hidden=!kanji;
+      $('asRank').innerHTML=rankBadge(info.rank);
       phonePicture($('asPhoto'),PhoneApp.sized(info.photo||[],480),'Student photo','<b aria-hidden="true">'+escapeHtml((known(info.namaLatin)||' ').charAt(0))+'</b>');
       phonePicture($('asLogo'),info.logo||[],'','');
       const house=PHONE_HOUSES[info.theme]||known(info.house);
@@ -6944,7 +7163,7 @@ function startGpRankingRefresh(){
       phoneRecord.data=d;
       phoneRecord.status=phoneCase(state.label||'Active');
       renderPhoneHead({
-        namaLatin:d.namaLatin,namaKanji:d.namaKanji,nomorId:d.nomorId,photo:mediaImageUrls(d.foto),
+        namaLatin:d.namaLatin,namaKanji:d.namaKanji,nomorId:d.nomorId,photo:mediaImageUrls(d.foto),rank:state.theme==='graduated'?'':d.rank,
         theme:gpDormClass(house.theme||house.code||house.name||'').slice(5),house:phoneCase(house.name||'',true),
         logo:[...(Array.isArray(house.logoUrls)?house.logoUrls:[]),house.logoUrl],
         grade:phoneGrade(d.tingkatKelas),
@@ -6986,7 +7205,7 @@ function startGpRankingRefresh(){
           row('Name',d.namaLatin)+(known(d.namaKanji)?row('Kanji','','<span lang="ja">'+escapeHtml(d.namaKanji)+'</span>'):'')+
           row('Gakusei ID',d.nomorId)+row('House',house?phoneCase(house,true):'')+
           row('Current grade',phoneGrade(d.tingkatKelas))+
-          row('Status',phoneRecord.status)+(graduated?'':row('Current rank',phoneCase(normalizedMobileRank(d.rank,graduated).label)))+
+          row('Status',phoneRecord.status)+(graduated?'':row('Current rank','Unranked',rankBadge(d.rank,'is-small')))+
           row('Date of birth',d.tanggalLahir)+row('X username',d.usernameX,username)+
           (graduated?row('Enrollment date',d.enrollmentDate)+row('Graduation date',d.graduationDate):'')+
         '</dl>'+
@@ -7092,6 +7311,7 @@ function startGpRankingRefresh(){
       box.appendChild(list);
       if(phoneRecord.academic&&phoneRecord.message)box.appendChild(acfElement('apEmpty',escapeHtml(phoneRecord.message)));
       box.setAttribute('aria-busy',String(!phoneRecord.academic));
+      PhoneSoa.refresh();
       box.onclick=event=>{
         const button=event.target.closest('button'),go=button&&button.dataset.go;
         if(go==='points')openPhonePoints();
@@ -7123,7 +7343,7 @@ function startGpRankingRefresh(){
           (item.points?'<button type="button" class="ajLink" data-go="points">See '+(item.key==='now'?'':name+' ')+'Point Log</button>'
             :'<span class="ajKanji'+(size>5?' is-many':'')+'" lang="ja" aria-hidden="true">'+(size<=10?marks.map(mark=>'<i'+(mark.tone==='e'?' class="is-fail"':'')+'>'+escapeHtml(mark.kanji)+'</i>').join(''):'')+'</span>')+
           '<button type="button" class="ajArrow" aria-controls="ajBody'+index+'" data-name="'+name+'"></button>'+
-          (item.sub||item.state?'<p><span>'+escapeHtml(item.sub||'')+'</span>'+(item.state?'<b>'+escapeHtml(item.state)+'</b>':'')+'</p>':'')+
+          (item.sub||item.state?'<p><span'+(item.record&&!item.devoted&&rankTone(item.sub)?' class="'+rankTone(item.sub)+'"':'')+'>'+escapeHtml(item.sub||'')+'</span>'+(item.state?'<b>'+escapeHtml(item.state)+'</b>':'')+'</p>':'')+
         '</div><div class="ajFold"><div id="ajBody'+index+'" class="ajBody"></div></div></div>';
       const body=entry.querySelector('.ajBody');
       if(item.points)body.appendChild(acfElement('ajPoints',PHONE_CODES.map(code=>'<span class="'+code+'">'+phoneTotal(code)+'</span>').join('')));
@@ -7135,10 +7355,140 @@ function startGpRankingRefresh(){
       return entry;
     }
 
+    /* V187 — SOA on your own record. The results stay a plain list: one button
+       beside the detail opens a sheet with every subject that has something to
+       do with SOA (can be applied for, sent, passed, or closed by the admin). */
+    const PhoneSoa=(()=>{
+      const working=new Map(),asked=new Set();
+      let sheet=null;
+      const rowKey=(record,name)=>soaSemesterForRecord(record)+'|'+name;
+      const recordOf=key=>{const item=phoneSemesters().find(entry=>entry.key===key);return item&&item.record||null};
+
+      /* the same rules as the desktop button (createSOAActionCell, syncSOAActionButton) */
+      function rowsOf(record){
+        if(!record||!StudentPortalAuth.matchesStudent(currentStudentId)||!isSOAPromotedRecord(record))return[];
+        return (record.subjects||[]).map(subject=>{
+          const name=String(subject&&subject.name||'').trim(),semester=soaSemesterForRecord(record);
+          const application=StudentPortalAuth.findApplication(semester,name);
+          const state=application&&isSOAPassedApplicationWithSubject(application,subject)?'passed'
+            :!application&&!isSOAEligibleKanjiMark(subject&&subject.kanjiMark)?''
+            :application||StudentPortalAuth.isSubmitted(semester,name)?'sent'
+            :SOAAccessControl.isOpen()?'apply':'closed';
+          return{subject,name,state,application,key:rowKey(record,name),mark:acfParseMark(subject&&subject.kanjiMark)};
+        }).filter(row=>row.state);
+      }
+
+      /* ---------- the button on the semester ---------- */
+      function dress(button,rows){
+        const open=rows.filter(row=>row.state==='apply').length,closed=!open&&rows.every(row=>row.state==='closed');
+        button.className='ajSoa'+(open?' is-open':'');
+        const html=open?'Apply SOA<i aria-hidden="true">'+open+'</i>':closed?'SOA Closed':'SOA Status';
+        if(button.innerHTML!==html)button.innerHTML=html;
+        button.setAttribute('aria-label',open?'Apply SOA, '+open+' eligible subject'+(open===1?'':'s'):closed?'SOA is closed, see subjects':'See SOA status');
+      }
+      function button(item){
+        const rows=rowsOf(item.record);
+        if(!rows.length)return null;
+        const element=document.createElement('button');
+        element.type='button';
+        element.dataset.soa=item.key;
+        dress(element,rows);
+        element.addEventListener('click',()=>open(item.key));
+        return element;
+      }
+
+      /* ---------- the sheet ---------- */
+      function rowHtml(row,index){
+        const name=escapeHtml(phoneTitle(row.name||'-')),busy=working.get(row.key),ask=row.state==='sent'&&asked.has(row.key)&&!busy;
+        const number=String(row.subject.numberMark==null?'':row.subject.numberMark).trim(),letter=row.mark.letter||row.mark.kanji||row.mark.raw||'-';
+        const mark='Mark '+escapeHtml(letter)+(number&&number!=='-'?', '+escapeHtml(number):'');
+        const word=ask?'Cancel this request?':row.state==='apply'?mark:row.state==='sent'?'Request sent':row.state==='passed'?'Passed, upgraded to '+escapeHtml(letter):mark;
+        const act=(kind,label,words)=>'<button type="button" class="soa'+kind+'" data-soa-act="'+kind.toLowerCase()+'" data-row="'+index+'" aria-label="'+words+' '+name+'">'+label+'</button>';
+        return '<li class="is-'+row.state+(ask?' is-ask':'')+'"><span lang="ja" aria-hidden="true">'+escapeHtml(row.mark.kanji||letter)+'</span><div><strong>'+name+'</strong><em>'+word+'</em></div>'+
+          (busy?'<b class="soaBusy">'+escapeHtml(busy)+'</b>'
+            :ask?'<p>'+act('Keep','Keep','Keep the SOA request for')+act('Drop','Yes, Cancel','Yes, cancel the SOA request for')+'</p>'
+            :row.state==='apply'?act('Apply','Apply','Apply SOA for')
+            :row.state==='sent'?act('Cancel','Cancel','Cancel the SOA request for')
+            :row.state==='passed'?'<i class="soaTick" aria-hidden="true"></i>':'<b class="soaShut">Closed</b>')+'</li>';
+      }
+      function noteOf(rows){
+        if(!SOAAccessControl.isLoaded())return'Checking whether SOA is open.';
+        if(!SOAAccessControl.isOpen())return'New SOA requests are closed at the moment.';
+        return rows.some(row=>row.state==='apply'||row.state==='sent')?'You can cancel a request as long as it has not passed.':'';
+      }
+      function draw(){
+        if(!sheet)return;
+        if(!sheet.element.isConnected){sheet=null;return}
+        const rows=rowsOf(recordOf(sheet.key));
+        /* logged out, or the semester is gone: nothing left to show */
+        if(!rows.length){if(!sheet.element.hidden){sheet=null;PhoneApp.closePage()}return}
+        const note=noteOf(rows),html=siteWordsHtml(SiteText.get('soa.text'),SiteText.get('soa.rules'))+'<ul class="soaRows">'+rows.map(rowHtml).join('')+'</ul>'+(note?'<p class="soaNote">'+note+'</p>':'');
+        sheet.rows=rows;
+        if(html===sheet.html)return;
+        const inside=sheet.body.contains(document.activeElement);
+        sheet.html=html;
+        sheet.body.innerHTML=html;
+        if(inside)sheet.element.focus({preventScroll:true});
+      }
+      function open(key){
+        const record=recordOf(key),item=phoneSemesters().find(entry=>entry.key===key),house=phoneHouse();
+        if(!record||!rowsOf(record).length)return;
+        const element=document.createElement('div'),title='SOA for '+item.title;
+        asked.clear();
+        element.className='apSheet cpSheet soaSheet'+(house?' dorm-'+house:'');
+        element.tabIndex=-1;
+        element.setAttribute('role','dialog');
+        element.setAttribute('aria-modal','true');
+        element.setAttribute('aria-label',title);
+        element.innerHTML='<div class="apSheetBox"><h2>'+escapeHtml(title)+'</h2><div class="soaList" aria-live="polite"></div><button type="button" class="soaDone">Done</button></div>';
+        sheet={element,key,body:element.querySelector('.soaList'),html:'',rows:[]};
+        element.addEventListener('click',event=>{
+          const press=event.target.closest('button');
+          if(press&&press.dataset.soaAct)act(press.dataset.soaAct,sheet&&sheet.rows[Number(press.dataset.row)]);
+          else if(press||!event.target.closest('.apSheetBox'))PhoneApp.closePage();
+        });
+        PhoneApp.layer(element);
+        draw();
+      }
+
+      /* sending and cancelling go through the same functions as before. They
+         report on a button, so they get one that is never shown and the sheet
+         repeats what it says. */
+      function act(kind,row){
+        if(!row||working.has(row.key))return;
+        if(kind==='cancel'){asked.clear();asked.add(row.key);draw();return}
+        if(kind==='keep'){asked.delete(row.key);draw();return}
+        const record=recordOf(sheet.key),shadow=document.createElement('button');
+        if(!record)return;
+        const follow=()=>{
+          if(shadow.classList.contains('is-loading'))working.set(row.key,phoneCase(shadow.textContent).replace(/\.{3}$/,'…'));
+          else{working.delete(row.key);watch.disconnect()}
+          refresh();
+        };
+        const watch=new MutationObserver(follow);
+        asked.delete(row.key);
+        working.set(row.key,kind==='apply'?'Sending…':'Cancelling…');
+        watch.observe(shadow,{attributes:true,attributeFilter:['class'],childList:true});
+        draw();
+        const run=kind==='apply'?submitSOAFromAcademic(record,row.subject,shadow):cancelSOAFromAcademic(record,row.subject,shadow);
+        /* stopped before it was sent (logged out, closed meanwhile): the button never changed */
+        Promise.resolve(run).then(follow,follow);
+      }
+
+      function refresh(){
+        document.querySelectorAll('#asJourney .ajSoa').forEach(element=>{
+          const rows=rowsOf(recordOf(element.dataset.soa));
+          if(rows.length)dress(element,rows);
+        });
+        draw();
+      }
+      return{button,refresh};
+    })();
+
     const PHONE_ACTIVITIES=[['Quidditch','quidditch','飛'],['Combat','combat','闘'],['Quest','quest','探'],['Shiken','shiken','試']];
     function phoneRecordBody(body,item){
       const record=item.record,subjects=record.subjects||[];
-      const own=StudentPortalAuth.matchesStudent(currentStudentId),soa=own&&isSOAPromotedRecord(record);
+      const own=StudentPortalAuth.matchesStudent(currentStudentId);
       if(subjects.length){
         const results=acfElement('ajResults');
         subjects.forEach(subject=>{
@@ -7149,10 +7499,6 @@ function startGpRankingRefresh(){
             '<strong>'+escapeHtml(phoneTitle(subject.name||'-'))+'</strong><b>'+escapeHtml(number)+'</b>');
           const reading=[mark.letter,mark.reading].filter(Boolean).join(' · ');
           if(reading)row.title=reading;
-          if(soa){
-            const cell=createSOAActionCell(record,subject,false);
-            if(cell.childNodes.length)row.appendChild(cell);
-          }
           results.appendChild(row);
         });
         body.appendChild(results);
@@ -7171,7 +7517,13 @@ function startGpRankingRefresh(){
       const detail=document.createElement('button');
       detail.type='button';
       detail.className='ajDetail';
-      detail.textContent='View '+item.title+' Detail';
+      const soa=PhoneSoa.button(item);
+      if(soa){
+        actions.classList.add('has-soa');
+        actions.prepend(soa);
+      }
+      detail.textContent=soa?'View Detail':'View '+item.title+' Detail';
+      detail.setAttribute('aria-label','View '+item.title+' Detail');
       detail.addEventListener('click',()=>requestPdf('semester',record.sheetName,detail));
       actions.appendChild(detail);
       body.appendChild(actions);
@@ -7420,6 +7772,8 @@ function startGpRankingRefresh(){
 
       /* V163 — every semester is one full-width "folio": identity rail on the
          left, open content on the right. Data and actions are unchanged. */
+      const soaWords=!PhoneApp.isPhone()&&StudentPortalAuth.matchesStudent(currentStudentId)&&records.some(isSOAPromotedRecord)?siteWordsHtml(SiteText.get('soa.text'),SiteText.get('soa.rules')):'';
+      if(soaWords)box.appendChild(acfElement('acfSoaWords','<h3>SOA</h3>'+soaWords));
       records.forEach(record=>{
         const devoted=record.recordType==='GRADUATED_DEVOTED';
         const card=document.createElement('section');
@@ -7646,7 +8000,7 @@ function startGpRankingRefresh(){
     }
 
     function gradeClass(value){const v=String(value||'').toUpperCase();return v.includes('PROMOTED')?'promoted':v.includes('RETAINED')?'retained':''}
-    function rankClass(value){const v=String(value||'').toUpperCase();return v.includes('1ST')?'rank1':v.includes('2ND')?'rank2':''}
+    function rankClass(value){return rankTone(value)}
 
 function downloadTranscript(button){return requestPdf('transcript','',button)}
 
@@ -7840,11 +8194,6 @@ async function requestPdf(mode,sheetName,button){
       if(button)button.setAttribute('aria-expanded','false');
     }
 
-    function openNenseiRecapFromMenu(){
-      closeGeneralMenu();
-      openNenseiRecap();
-    }
-
     function openPromotionRecapFromMenu(){
       closeGeneralMenu();
       openPromotionRecap();
@@ -7861,13 +8210,12 @@ async function requestPdf(mode,sheetName,button){
     }
 
     async function openGraduatedGakusei(){
-      closeNenseiRecap();
       closePromotionRecap();
       const token=++graduatedLoadToken;
       const content=$('graduatedContent');
       $('graduatedModal').classList.remove('hidden');
       $('graduatedModal').querySelector('.gradCard').scrollTop=0;
-      text('graduatedModalSub','Alumni register by graduation cohort');
+      text('graduatedModalSub',SiteText.get('graduated.text'));
       content.scrollTop=0;
       content.innerHTML='<div class="gradLoading" role="status"><span class="gradSrOnly">Loading alumni register</span><i></i><i></i><i></i><i></i></div>';
       $('graduatedModalClose').focus({preventScroll:true});
@@ -7990,7 +8338,7 @@ async function requestPdf(mode,sheetName,button){
     function renderGraduatedGakusei(data){
       const content=$('graduatedContent');
       const waves=Array.isArray(data.waves)?data.waves:[];
-      text('graduatedModalSub','Alumni register by graduation cohort • Updated: '+(data.generatedAt||'-'));
+      text('graduatedModalSub',[SiteText.get('graduated.text'),'Updated: '].filter(Boolean).join(' • ')+(data.generatedAt||'-'));
       if(!waves.length){
         content.innerHTML='<div class="gradNotice"><p>No graduated Gakusei were found.</p></div>';
         return;
@@ -8045,20 +8393,19 @@ async function requestPdf(mode,sheetName,button){
     }
 
     /* =====================================================
-       V168 — Nensei Recap and Promotion Recap share the register look (desktop).
-       V171 — phones show the three registers together on one screen; a group
+       V168 — Promotion Recap has the register look (desktop).
+       V171 — phones show the two registers together on one screen; a group
        opens as a full list.
        ===================================================== */
     const PhoneRegisters=(()=>{
       const FRESH_MS=60000;
       const state={
-        nensei:{status:'idle',at:0,data:null,message:'',pick:0},
         promotion:{status:'idle',at:0,data:null,message:'',sheet:''},
         graduated:{status:'idle',at:0,data:null,message:''}
       };
-      const box={nensei:'apRegNensei',promotion:'apRegPromotion',graduated:'apRegGraduated'};
-      const title={nensei:'Nensei Recap',promotion:'Promotion Recap',graduated:'Graduated Gakusei'};
-      const kanji={nensei:'在校',promotion:'進級',graduated:'卒業'};
+      const box={promotion:'apRegPromotion',graduated:'apRegGraduated'};
+      const title={get promotion(){return escapeHtml(SiteText.get('promotion.phoneTitle'))},get graduated(){return escapeHtml(SiteText.get('graduated.title'))}};
+      const kanji={promotion:'進級',graduated:'卒業'};
       const people=(count,word)=>count+' '+word+(count===1?'':'s');
       const numberOf=label=>{const match=String(label).match(/^(\d+)\s*NENSEI$/i);return match?Number(match[1]):0};
       const nameOf=label=>numberOf(label)?gakuseiYear(label):phoneTitle(label);
@@ -8075,24 +8422,7 @@ async function requestPdf(mode,sheetName,button){
       function draw(key){
         const element=$(box[key]),blank=frame(key);
         if(blank){PhoneApp.put(element,blank);return}
-        PhoneApp.put(element,({nensei:nenseiHtml,promotion:promotionHtml,graduated:graduatedHtml})[key](state[key]));
-      }
-
-      /* ---------- Nensei ---------- */
-      const nenseiGroups=()=>(state.nensei.data&&Array.isArray(state.nensei.data.groups)?state.nensei.data.groups:[]).map(group=>({label:group.title||'-',rows:Array.isArray(group.rows)?group.rows:[]}));
-      const nenseiLine=row=>({line:[row.nomorId],right:escapeHtml(phoneCase(row.statusLabel||'-')),tone:row.statusCode==='ON_LEAVE'?'is-warn':'is-good'});
-      function nenseiHtml(s){
-        const summary=s.data.summary||{},groups=nenseiGroups();
-        if(!groups.length)return head('nensei')+'<p class="apEmpty">No current student records were found.</p>';
-        s.pick=Math.min(s.pick,groups.length-1);
-        const group=groups[s.pick];
-        return head('nensei')+
-          '<p class="apFactsLine">'+people(Number(summary.total||0),'student')+' · <span class="is-good">'+Number(summary.active||0)+' active</span>'+(Number(summary.onLeave||0)?' · <span class="is-warn">'+Number(summary.onLeave)+' on leave</span>':'')+'</p>'+
-          '<div class="apYears">'+groups.map((item,index)=>'<button type="button" class="'+(index===s.pick?'is-on':'')+'" aria-pressed="'+(index===s.pick)+'" aria-label="'+escapeHtml(nameOf(item.label))+', '+people(item.rows.length,'student')+'" onclick="PhoneRegisters.pick('+index+')"><b lang="ja">'+(numberOf(item.label)?numberOf(item.label)+'<i>年生</i>':'–')+'</b><span>'+item.rows.length+'</span></button>').join('')+
-            '<button type="button" class="is-all" onclick="PhoneRegisters.open(\'nensei\',-1)">All</button></div>'+
-          PhoneApp.list(group.rows.slice(0,4),nenseiLine)+
-          foot(['<button type="button" class="apLink" onclick="PhoneRegisters.open(\'nensei\','+s.pick+')">'+(group.rows.length>4?'Show all '+group.rows.length:'Open list')+'</button>',
-            '<button type="button" class="apLink" onclick="openNenseiDocumentReview()">View full detail</button>']);
+        PhoneApp.put(element,({promotion:promotionHtml,graduated:graduatedHtml})[key](state[key]));
       }
 
       /* ---------- Promotion ---------- */
@@ -8145,20 +8475,17 @@ async function requestPdf(mode,sheetName,button){
 
       /* ---------- a group as a full list ---------- */
       function open(key,index){
-        const groups=key==='nensei'?nenseiGroups():key==='promotion'?promotionGroups():waves().map(wave=>({label:waveName(wave),rows:wave.rows,wave}));
+        const groups=key==='promotion'?promotionGroups():waves().map(wave=>({label:waveName(wave),rows:wave.rows,wave}));
         const group=index<0?{label:'',rows:[].concat(...groups.map(item=>item.rows))}:groups[index];
         if(!group)return;
         const all=index<0;
         const name=all?(key==='graduated'?'All alumni':'All students'):key==='graduated'?group.label:nameOf(group.label);
         const jp=all?'':key==='graduated'?(Number(group.wave.number)?'第'+gradKanjiNumber(Number(group.wave.number))+'期生':''):'';
         const detail=key==='promotion'?phoneTitle(state.promotion.sheet):key==='graduated'&&!all?waveDate(group.wave):'';
-        const filters=(key==='nensei'
-          ?[['Active',row=>row.statusCode!=='ON_LEAVE'],['On leave',row=>row.statusCode==='ON_LEAVE']]
-          :key==='promotion'
+        const filters=(key==='promotion'
             ?[['Promoted',row=>kindOf(row)==='promoted'],['Retained',row=>kindOf(row)==='retained'],['Unspecified',row=>kindOf(row)==='unspecified']]
             :[['Kōsei',row=>PhoneApp.houseOf(row)==='kosei'],['Tsukiyomi',row=>PhoneApp.houseOf(row)==='tsukiyomi'],['Yamiyo',row=>PhoneApp.houseOf(row)==='yamiyo']]).filter(([,test])=>group.rows.some(test));
         const line=row=>{
-          if(key==='nensei')return Object.assign(nenseiLine(row),{line:[row.nomorId]});
           if(key==='graduated')return{line:[row.nomorId],right:escapeHtml(PhoneApp.known(row.waveLabel))};
           const kind=kindOf(row),note=[PhoneApp.known(row.rankingResult)&&phoneCase(row.rankingResult),PhoneApp.known(row.remarks)].filter(Boolean).map(value=>'<i>'+escapeHtml(value)+'</i>').join('');
           return{line:[row.nomorId],note,right:escapeHtml(phoneCase(PhoneApp.known(row.gradeStatus)||'Unspecified')),tone:{promoted:'is-good',retained:'is-warn'}[kind]||'is-quiet'};
@@ -8188,14 +8515,6 @@ async function requestPdf(mode,sheetName,button){
         draw(key);
       }
       const messageOf=error=>String(error&&error.message||error||'Unable to load.');
-      async function loadNensei(){
-        try{
-          const data=await GakuseiDataService.getCurrentNenseiRecap();
-          const ok=data&&data.success;
-          if(ok)nenseiData=data;
-          settle('nensei',ok?data:null,data&&data.message);
-        }catch(error){settle('nensei',null,messageOf(error))}
-      }
       async function loadPromotion(sheet){
         const token=++promotionLoadToken,s=state.promotion;
         try{
@@ -8226,7 +8545,7 @@ async function requestPdf(mode,sheetName,button){
         if(s.status==='loading'||s.status==='switching')return;
         s.status='loading';
         draw(key);
-        ({nensei:loadNensei,promotion:()=>loadPromotion(''),graduated:loadGraduated})[key]();
+        ({promotion:()=>loadPromotion(''),graduated:loadGraduated})[key]();
       }
       function show(section){
         /* the register that was asked for is requested first */
@@ -8237,10 +8556,502 @@ async function requestPdf(mode,sheetName,button){
         order.slice(1).reduce((before,key)=>{before.after($(box[key]));return $(box[key])},first);
         first.parentElement.querySelector('.apBar').after(first);
       }
-      const rows=()=>[].concat(...nenseiGroups().map(group=>group.rows),state.promotion.data?state.promotion.data.rows||[]:[],...waves().map(wave=>wave.rows));
-      return{show,load,open,semesters,rows,pick:index=>{state.nensei.pick=index;draw('nensei')}};
+      const rows=()=>[].concat(state.promotion.data?state.promotion.data.rows||[]:[],...waves().map(wave=>wave.rows));
+      return{show,load,open,semesters,rows};
     })();
     window.PhoneRegisters=PhoneRegisters;
+
+    /* =====================================================
+       V176 — SEE ALL GAKUSEI
+       Every current student, by house and by year. Phones open it as a page
+       whose lists are swiped sideways; the desktop home shows four plates
+       above the ranking and opens the list underneath. Rows come from
+       PENDATAAN GAKUSEI + CUTI.
+       ===================================================== */
+    const ROSTER_HOUSES=[['kosei','Kōsei'],['tsukiyomi','Tsukiyomi'],['yamiyo','Yamiyo']];
+    const rosterCount=(count,word)=>count+' '+word+(count===1?'':'s');
+    const rosterYear=level=>level?'<span class="jpYear" lang="ja">'+level+'年生</span>':'Year not set';
+
+    /* ---------- copy: what (username, name, ID, or several on one line) and how ---------- */
+    const GakuseiCopy=(()=>{
+      const KEY='mahoutokoroCopyChoice';
+      const FIELDS={username:['Username','username'],name:['Name','name'],id:['Gakusei ID','ID']};
+      const LAYOUTS={down:'One per line',side:'Side by side'};
+      const JOINS={dash:['Dash',' - '],bar:['Bar',' | '],space:['Space',' ']};
+      /* fields keep the order in which they were tapped */
+      const choice={fields:['username'],kanji:true,join:'dash',layout:'down'};
+      try{
+        const saved=JSON.parse(localStorage.getItem(KEY)||'{}');
+        const fields=[].concat(saved.fields||saved.field||[]).filter((key,index,all)=>FIELDS[key]&&all.indexOf(key)===index);
+        if(fields.length)choice.fields=fields;
+        if(LAYOUTS[saved.layout])choice.layout=saved.layout;
+        if(JOINS[saved.join])choice.join=saved.join;
+        if(saved.kanji===false)choice.kanji=false;
+      }catch(error){}
+
+      const known=value=>PhoneApp.known(value);
+      function valueOf(row,field){
+        if(field==='id')return known(row.nomorId);
+        if(field==='username')return known(row.usernameX);
+        const latin=known(row.namaLatin),kanji=known(row.namaKanji);
+        return latin&&kanji&&choice.kanji?latin+' ('+kanji+')':latin||kanji;
+      }
+      const several=()=>choice.fields.length>1;
+      const lineOf=(row,fields)=>fields.map(field=>valueOf(row,field)).filter(Boolean).join(JOINS[choice.join][1]);
+      const valuesOf=(rows,fields)=>rows.map(row=>lineOf(row,fields||choice.fields)).filter(Boolean);
+      /* a combination is always one line per student; usernames side by side stay ready to paste as mentions */
+      const separator=()=>several()||choice.layout==='down'?'\n':choice.fields[0]==='username'?' ':', ';
+      const compose=rows=>valuesOf(rows).join(separator());
+      const words=count=>several()?choice.fields.map(field=>FIELDS[field][1]).join(' + '):FIELDS[choice.fields[0]][1]+(count===1?'':'s');
+      /* picked: null for the whole list, else how many students are ticked */
+      function label(picked){
+        if(!choice.fields.length)return'Choose what to copy';
+        return'Copy '+(picked==null?'all':picked)+(several()?': ':' ')+words(picked);
+      }
+
+      async function write(value){
+        try{
+          if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(value);return true}
+        }catch(error){}
+        const source=document.activeElement,area=document.createElement('textarea');
+        area.value=value;
+        area.readOnly=true;
+        area.setAttribute('aria-hidden','true');
+        area.style.cssText='position:fixed!important;left:0!important;top:0!important;width:1px!important;height:1px!important;padding:0!important;border:0!important;opacity:0!important;font-size:16px!important';
+        document.body.appendChild(area);
+        area.select();
+        area.setSelectionRange(0,value.length);
+        let done=false;
+        try{done=document.execCommand('copy')}catch(error){}
+        area.remove();
+        if(source&&source.focus)source.focus({preventScroll:true});
+        return done;
+      }
+
+      const option=(role,kind,key,on,inner,look)=>'<button type="button" role="'+role+'" aria-checked="'+on+'" data-copy-'+kind+'="'+key+'"'+(look?' class="'+look+'"':'')+'>'+inner+'</button>';
+      function optionsHtml(rows){
+        const values=choice.fields.length?valuesOf(rows):[],shown=values.slice(0,separator()==='\n'?3:6);
+        const field=([key,[name]])=>{
+          const place=choice.fields.indexOf(key),on=place>=0;
+          return option('checkbox','field',key,on,'<strong>'+name+'</strong><em>'+escapeHtml(valuesOf(rows,[key])[0]||'None')+'</em>'+(on&&several()?'<b class="cpNo">'+(place+1)+'</b>':''),on&&several()?'has-no':'')+
+            (key==='name'&&on?option('switch','kanji','1',choice.kanji,'<strong>Include kanji</strong><span class="cpToggle" aria-hidden="true"></span>','cpKanji'):'');
+        };
+        return '<div class="cpOptions"><h3>What to copy</h3><p class="cpHint">Tick more than one to put them on one line, in the order you tick them.</p><div class="cpPick" role="group" aria-label="What to copy">'+
+          Object.entries(FIELDS).map(field).join('')+'</div>'+
+          (several()
+            ?'<h3>Between them</h3><div class="cpPick is-layout is-join" role="radiogroup" aria-label="Between them">'+Object.entries(JOINS).map(([key,[name,sign]])=>option('radio','join',key,key===choice.join,'<strong>'+name+(sign.trim()?' <s>'+sign.trim()+'</s>':'')+'</strong>')).join('')+'</div>'
+            :'<h3>Layout</h3><div class="cpPick is-layout" role="radiogroup" aria-label="Layout">'+Object.entries(LAYOUTS).map(([key,name])=>option('radio','layout',key,key===choice.layout,'<i class="is-'+key+'" aria-hidden="true"><s></s><s></s><s></s></i><strong>'+name+'</strong>')).join('')+'</div>')+
+          '<h3>Preview</h3><p class="cpPreview is-'+(separator()==='\n'?'down':'side')+'">'+(shown.length?escapeHtml(shown.join(separator())+(values.length>shown.length?separator()+'…':'')):choice.fields.length?'Nothing to copy yet.':'Tick at least one item above.')+'</p></div>';
+      }
+      const KINDS=['field','kanji','join','layout'];
+      const OPTION=KINDS.map(kind=>'[data-copy-'+kind+']').join(',');
+      /* a tap on an option; true when something changed */
+      function pick(target){
+        const button=target.closest(OPTION);
+        if(!button)return false;
+        const {copyField,copyKanji,copyJoin,copyLayout}=button.dataset;
+        if(copyField){
+          if(choice.fields.includes(copyField))choice.fields=choice.fields.filter(key=>key!==copyField);
+          else choice.fields=choice.fields.concat(copyField);
+        }
+        if(copyKanji)choice.kanji=!choice.kanji;
+        if(copyJoin)choice.join=copyJoin;
+        if(copyLayout)choice.layout=copyLayout;
+        if(choice.fields.length)try{localStorage.setItem(KEY,JSON.stringify(choice))}catch(error){}
+        return true;
+      }
+      /* redraw the options and keep the keyboard on the button that was used */
+      function redraw(box,rows,target){
+        const button=target.closest(OPTION),kind=KINDS.find(name=>button.hasAttribute('data-copy-'+name));
+        const again='[data-copy-'+kind+'="'+button.getAttribute('data-copy-'+kind)+'"]';
+        box.innerHTML=optionsHtml(rows);
+        box.querySelector(again).focus({preventScroll:true});
+      }
+
+      /* the button with its arrow; getRows() is asked at the moment of copying */
+      /* ticks: the chooser below; as soon as someone is ticked, only those are copied instead of the list */
+      function attach(bar,getList,theme,ticks){
+        const picking=()=>Boolean(ticks&&ticks.on()&&ticks.chosen().length),getRows=()=>picking()?ticks.chosen():getList();
+        const name=()=>label(picking()?getRows().length:null);
+        const empty=()=>!choice.fields.length||!valuesOf(getRows()).length;
+        bar.classList.add('cpBar');
+        bar.innerHTML='<button type="button" class="cpGo"><i aria-hidden="true"></i><span aria-live="polite"></span></button>'+
+          '<button type="button" class="cpMore" aria-haspopup="dialog" aria-expanded="false" aria-label="Choose what to copy and the layout"></button>'+
+          '<div class="cpMenu" role="dialog" aria-label="Copy options" hidden></div>';
+        const go=bar.querySelector('.cpGo'),more=bar.querySelector('.cpMore'),menu=bar.querySelector('.cpMenu'),say=go.querySelector('span');
+        let timer=0;
+        function paint(){
+          clearTimeout(timer);
+          bar.classList.remove('is-done');
+          say.textContent=name();
+          go.disabled=empty();
+          if(!menu.hidden)menu.innerHTML=optionsHtml(getRows());
+        }
+        async function copy(){
+          if(empty())return;
+          const rows=getRows(),count=valuesOf(rows).length,missing=rows.length-count;
+          const done=await write(compose(rows));
+          clearTimeout(timer);
+          bar.classList.toggle('is-done',done);
+          say.textContent=done?(several()?rosterCount(count,'student'):count+' '+words(count))+' copied'+(missing?' ('+missing+' without)':''):'Copying is blocked here';
+          timer=setTimeout(paint,2600);
+        }
+        function shut(){
+          if(menu.hidden)return;
+          menu.hidden=true;
+          more.setAttribute('aria-expanded','false');
+          document.removeEventListener('pointerdown',outside,true);
+        }
+        const outside=event=>{if(!bar.contains(event.target)||go.contains(event.target))shut()};
+        function sheet(){
+          const element=document.createElement('div');
+          element.className='apSheet cpSheet'+(theme&&theme()?' dorm-'+theme():'');
+          element.tabIndex=-1;
+          element.setAttribute('role','dialog');
+          element.setAttribute('aria-modal','true');
+          element.setAttribute('aria-label','Copy options');
+          element.innerHTML='<div class="apSheetBox"><h2>Copy options</h2><div class="cpHold">'+optionsHtml(getRows())+'</div><button type="button" class="apButton is-gold">'+name()+'</button></div>';
+          const button=element.querySelector('.apButton'),hold=element.querySelector('.cpHold');
+          button.disabled=go.disabled;
+          element.addEventListener('click',event=>{
+            if(button.contains(event.target)){PhoneApp.closePage();copy();return}
+            if(pick(event.target)){redraw(hold,getRows(),event.target);paint();button.textContent=name();button.disabled=go.disabled;return}
+            if(!event.target.closest('.apSheetBox'))PhoneApp.closePage();
+          });
+          PhoneApp.layer(element);
+        }
+        go.addEventListener('click',copy);
+        more.addEventListener('click',()=>{
+          if(PhoneApp.isPhone()){sheet();return}
+          if(!menu.hidden){shut();return}
+          menu.innerHTML=optionsHtml(getRows());
+          menu.hidden=false;
+          more.setAttribute('aria-expanded','true');
+          document.addEventListener('pointerdown',outside,true);
+        });
+        menu.addEventListener('click',event=>{if(pick(event.target)){paint();redraw(menu,getRows(),event.target)}});
+        bar.addEventListener('keydown',event=>{if(event.key==='Escape'&&!menu.hidden){event.stopPropagation();shut();more.focus()}});
+        paint();
+        return{paint,shut};
+      }
+      return{attach,compose,valuesOf,choice};
+    })();
+
+    /* ---------- copy: ticking students one by one ----------
+       root holds the rows; the ticks stay while other lists are opened.
+       Buttons inside root: data-choose="mode" | "all" | "none". */
+    function GakuseiTicks(root,getList,changed){
+      const ids=new Set();
+      let on=false;
+      const key=row=>String(row.nomorId||'');
+      const rowsOf=()=>getList().filter(key);
+      const chosen=()=>GakuseiRoster.rows().filter(row=>ids.has(key(row)));
+      const whole=()=>{const list=rowsOf();return list.length>0&&list.every(row=>ids.has(key(row)))};
+      function paint(){
+        root.classList.toggle('is-picking',on);
+        root.querySelectorAll('[data-open-student]').forEach(button=>{
+          const row=button.closest('li'),ticked=on&&ids.has(button.dataset.openStudent);
+          if(!row)return;
+          row.classList.toggle('is-picked',ticked);
+          if(button.title)button.title=on?'Select':'Open Gakusei database';
+          if(on){button.setAttribute('role','checkbox');button.setAttribute('aria-checked',String(ticked))}
+          else{button.removeAttribute('role');button.removeAttribute('aria-checked')}
+        });
+        root.querySelectorAll('[data-choose=mode]').forEach(button=>{button.textContent=on?'Done':'Select';button.setAttribute('aria-pressed',String(on))});
+        const line=root.querySelector('.cpChosen'),count=chosen().length,total=rowsOf().length;
+        if(!line)return;
+        line.hidden=!on;
+        line.innerHTML=on?'<span aria-live="polite"><b>'+count+'</b> selected</span>'+(count?'<button type="button" data-choose="none">Clear</button>':'')+
+          (total?'<button type="button" class="is-all" data-choose="all">'+(whole()?'Unselect these ':'Select all ')+total+'</button>':''):'';
+      }
+      const update=()=>{paint();changed()};
+      function reset(){on=false;ids.clear();paint()}
+      /* first in line, so that a tap ticks the student instead of opening the record */
+      root.addEventListener('click',event=>{
+        const target=event.target.closest?event.target:null,button=target&&target.closest('[data-choose]');
+        if(button){
+          const what=button.dataset.choose;
+          event.preventDefault();event.stopPropagation();
+          if(what==='mode'){on=!on;ids.clear()}
+          else if(what==='none')ids.clear();
+          else{const all=whole();rowsOf().forEach(row=>all?ids.delete(key(row)):ids.add(key(row)))}
+          update();
+          if(what!=='mode'){const again=root.querySelector('.cpChosen [data-choose='+what+']')||root.querySelector('.cpChosen button');if(again)again.focus({preventScroll:true})}
+          return;
+        }
+        const row=on&&target?target.closest('li'):null,open=row&&row.querySelector('[data-open-student]');
+        if(!open)return;
+        event.preventDefault();event.stopPropagation();
+        const id=open.dataset.openStudent;
+        if(ids.has(id))ids.delete(id);else ids.add(id);
+        update();
+      },true);
+      return{on:()=>on,chosen,paint,reset};
+    }
+
+    const GakuseiRoster=(()=>{
+      const FRESH_MS=60000;
+      let rows=null,at=0,pending=null,failure='';
+
+      function load(){
+        if(pending)return pending;
+        if(rows&&Date.now()-at<FRESH_MS)return Promise.resolve(true);
+        pending=GakuseiDataService.getCurrentNenseiRecap().catch(error=>({message:String(error&&error.message||error)})).then(data=>{
+          pending=null;
+          if(data&&data.success){rows=data.rows||[];at=Date.now();failure='';return true}
+          console.warn('[Mahoutokoro Roster]',data&&data.message);
+          failure='The student list could not be loaded. Please try again.';
+          return false;
+        });
+        return pending;
+      }
+      const houseOf=row=>PhoneApp.houseOf(row);
+      const of=house=>(rows||[]).filter(row=>house==='all'||houseOf(row)===house);
+      const levels=list=>Array.from(new Set(list.map(row=>Number(row.nensei)||0))).sort((a,b)=>(a||99)-(b||99));
+      const byYear=list=>levels(list).map(level=>({level,rows:list.filter(row=>(Number(row.nensei)||0)===level)}));
+      const onLeave=row=>row.statusCode==='ON_LEAVE';
+      const statusOf=row=>phoneCase(row.statusLabel||'Active');
+      function facts(list){
+        const away=list.filter(onLeave).length;
+        return{total:list.length,active:list.length-away,away};
+      }
+
+      /* ---------- desktop home: four plates and the list under them ---------- */
+      const PLATES=[['all','All Gakusei']].concat(ROSTER_HOUSES);
+      let open='',year=-1,copyBar=null,settle=0,ticks=null;
+
+      function faces(house){
+        const pool=of(house).filter(row=>row.photoUrls&&row.photoUrls.length);
+        if(house!=='all')return pool.slice(0,5);
+        const groups=ROSTER_HOUSES.map(([key])=>pool.filter(row=>houseOf(row)===key));
+        return [0,1].flatMap(index=>groups.map(group=>group[index])).filter(Boolean).slice(0,5);
+      }
+      const plateHtml=([house,label])=>{
+        const list=of(house),shown=faces(house);
+        return '<button type="button" class="rstPlate dorm-'+house+'" data-roster-house="'+house+'" aria-expanded="'+(house===open)+'" aria-controls="gakuseiRosterBook">'+
+          (house==='all'?'<img class="rstSeal" src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w400" alt="" decoding="async">':'')+
+          '<span class="rstName">'+label+'</span>'+
+          '<span class="rstCount"><b>'+list.length+'</b> '+(list.length===1?'student':'students')+'</span>'+
+          '<span class="rstFoot"><span class="rstStack" aria-hidden="true">'+shown.map(row=>'<span class="dorm-'+houseOf(row)+'">'+gradFace(Object.assign({},row,{photoUrls:PhoneApp.sized(row.photoUrls,120)}))+'</span>').join('')+
+            (list.length>shown.length?'<span class="rstMore">+'+(list.length-shown.length)+'</span>':'')+'</span><i class="rstArrow" aria-hidden="true"></i></span></button>';
+      };
+
+      const nameButton=row=>{
+        const kanji=PhoneApp.known(row.namaKanji);
+        return '<button type="button" class="rstWho" data-open-student="'+escapeHtml(row.nomorId)+'" title="Open Gakusei database"><span>'+escapeHtml(row.namaLatin||'-')+'</span>'+(kanji?' <b lang="ja">('+escapeHtml(kanji)+')</b>':'')+'</button>';
+      };
+      function rowHtml(row){
+        const user=PhoneApp.known(row.usernameX),crest=row.crestUrls||[];
+        return '<li class="rstRow dorm-'+houseOf(row)+'">'+
+          '<span class="rstPhoto">'+gradFace(row)+(crest.length?'<span class="gradCrest" title="'+escapeHtml(row.asrama||'')+'">'+gradImage(crest,'')+'</span>':'')+'</span>'+
+          '<span class="rstText">'+nameButton(row)+'<span class="rstLine"><span>'+escapeHtml(row.nomorId)+'</span>'+
+            (user?row.usernameXLink?'<a href="'+escapeHtml(row.usernameXLink)+'" target="_blank" rel="noopener">'+escapeHtml(user)+'</a>':'<span>'+escapeHtml(user)+'</span>':'')+'</span></span>'+
+          '<span class="rstStatus'+(onLeave(row)?' is-leave':'')+'">'+escapeHtml(statusOf(row))+'</span></li>';
+      }
+      const current=()=>open?of(open).filter(row=>year<0||(Number(row.nensei)||0)===year):[];
+
+      function drawList(){
+        const list=current(),box=$('gakuseiRosterList');
+        const groups=byYear(list),single=groups.length<2;
+        box.innerHTML=list.length?groups.map(group=>(single&&year>=0?'':'<h3 class="rstYear">'+rosterYear(group.level)+'<span>'+rosterCount(group.rows.length,'student')+'</span></h3>')+
+          '<ol class="rstRows">'+group.rows.map(rowHtml).join('')+'</ol>').join(''):'<p class="rstEmpty">No current student was found.</p>';
+        bindGradImages(box);
+        box.scrollTop=0;
+        ticks.paint();
+        if(copyBar)copyBar.paint();
+      }
+      function drawBook(){
+        const list=of(open),label=(PLATES.find(([key])=>key===open)||PLATES[0])[1];
+        if(!levels(list).includes(year))year=-1;
+        const tabs=[{level:-1,name:open==='all'?label:'All '+label,count:list.length}].concat(byYear(list).map(group=>({level:group.level,name:rosterYear(group.level),count:group.rows.length})));
+        const book=$('gakuseiRosterBook');
+        book.className='rstBook dorm-'+open+' is-open';
+        book.innerHTML='<div class="rstBookIn"><div class="rstTools"><div class="rstTabs" role="group" aria-label="Year">'+tabs.map(tab=>'<button type="button" data-roster-year="'+tab.level+'" aria-pressed="'+(tab.level===year)+'">'+tab.name+' <i>'+tab.count+'</i></button>').join('')+'</div><div class="rstActs"><button type="button" class="rstSelect" data-choose="mode" aria-pressed="false">Select</button><div id="gakuseiRosterCopy"></div></div></div><div class="cpChosen" hidden></div>'+
+          '<div id="gakuseiRosterList" class="rstList" tabindex="0" role="region" aria-label="'+escapeHtml(label)+' students"></div></div>';
+        if(!ticks)ticks=GakuseiTicks(book,current,()=>{if(copyBar)copyBar.paint()});
+        copyBar=GakuseiCopy.attach($('gakuseiRosterCopy'),current,null,ticks);
+        drawList();
+      }
+      function markPlates(){
+        document.querySelectorAll('#gakuseiRosterPlates [data-roster-house]').forEach(plate=>plate.setAttribute('aria-expanded',String(plate.dataset.rosterHouse===open)));
+      }
+      function choose(house){
+        const book=$('gakuseiRosterBook'),was=open;
+        open=house===open?'':house;
+        year=-1;
+        markPlates();
+        clearTimeout(settle);
+        if(open){
+          book.hidden=false;
+          if(!was){book.className='rstBook';void book.offsetHeight}
+          drawBook();
+          settle=setTimeout(()=>book.classList.add('is-settled'),was?0:420);
+        }else{
+          book.classList.remove('is-settled');
+          void book.offsetHeight;
+          book.classList.remove('is-open');
+          copyBar=null;
+          if(ticks)ticks.reset();
+          settle=setTimeout(()=>{book.hidden=true;book.innerHTML=''},400);
+        }
+      }
+
+      let drawn='';
+      function drawHome(){
+        const plates=$('gakuseiRosterPlates');
+        if(!plates)return;
+        if(!rows){
+          if(failure)text('gakuseiRosterFacts','Student list unavailable.');
+          if(failure)plates.innerHTML='<div class="rstNotice"><p>'+escapeHtml(failure)+'</p><button type="button" data-roster-retry>Try again</button></div>';
+          return;
+        }
+        const signature=JSON.stringify(rows.map(row=>[row.nomorId,row.namaLatin,row.namaKanji,row.usernameX,row.nensei,row.statusCode,row.dormCode,row.photoUrls]));
+        if(signature===drawn)return;
+        drawn=signature;
+        const sum=facts(rows);
+        text('gakuseiRosterTotal',rosterCount(sum.total,'student').toUpperCase());
+        text('gakuseiRosterFacts',sum.active+' active'+(sum.away?' • '+sum.away+' on leave':''));
+        plates.innerHTML=PLATES.map(plateHtml).join('');
+        bindGradImages(plates);
+        /* a silent refresh keeps the open house, the year and the place in the list */
+        if(open){const top=$('gakuseiRosterList').scrollTop;drawBook();$('gakuseiRosterBook').classList.add('is-settled');$('gakuseiRosterList').scrollTop=top}
+      }
+      /* called whenever the ranking on the home page has loaded or refreshed */
+      async function refreshHome(){
+        if(PhoneApp.isPhone()||currentStudentId)return;
+        await load();
+        if(!PhoneApp.isPhone())drawHome();
+      }
+      document.addEventListener('click',event=>{
+        const target=event.target.closest?event.target:null;
+        if(!target||!target.closest('#gakuseiRoster'))return;
+        const plate=target.closest('[data-roster-house]'),tab=target.closest('[data-roster-year]');
+        if(plate)choose(plate.dataset.rosterHouse);
+        else if(tab){
+          year=Number(tab.dataset.rosterYear);
+          document.querySelectorAll('#gakuseiRoster [data-roster-year]').forEach(button=>button.setAttribute('aria-pressed',String(button===tab)));
+          drawList();
+        }else if(target.closest('[data-roster-retry]')){
+          text('gakuseiRosterFacts','Loading the student list...');
+          $('gakuseiRosterPlates').innerHTML='<i class="rstWait"></i>'.repeat(4);
+          failure='';
+          load().then(drawHome);
+        }
+      });
+      window.matchMedia('(max-width: 768px)').addEventListener('change',()=>refreshHome());
+
+      return{load,refreshHome,of,byYear,facts,onLeave,statusOf,rows:()=>rows||[],ready:()=>Boolean(rows),error:()=>failure,stamp:()=>at,expire:()=>{at=0}};
+    })();
+
+    /* ---------- phones: one page, lists side by side ---------- */
+    const PhoneRoster=(()=>{
+      let again=null;
+      function tabsFor(house){
+        const all={title:'All Gakusei',label:'All Gakusei',house:'',rows:GakuseiRoster.of('all')};
+        if(house==='all')return[all].concat(ROSTER_HOUSES.map(([key,name])=>({title:name,label:'All '+name,house:key,rows:GakuseiRoster.of(key)})));
+        const name=ROSTER_HOUSES.find(([key])=>key===house)[1],list=GakuseiRoster.of(house);
+        return[all,{title:name,label:'All '+name,house,rows:list}].concat(GakuseiRoster.byYear(list).map(group=>({title:name,label:rosterYear(group.level),house,rows:group.rows,single:true})));
+      }
+      function rowHtml(row){
+        const kanji=PhoneApp.known(row.namaKanji),away=GakuseiRoster.onLeave(row);
+        return '<li><button type="button" class="apRow" data-open-student="'+escapeHtml(row.nomorId)+'">'+PhoneApp.photo(row,160)+
+          '<span class="apWho"><strong>'+escapeHtml(row.namaLatin||'-')+(kanji?' <b lang="ja">('+escapeHtml(kanji)+')</b>':'')+'</strong>'+
+          '<em>'+[row.nomorId,row.usernameX].map(PhoneApp.known).filter(Boolean).map(value=>'<i>'+escapeHtml(value)+'</i>').join('')+'</em></span>'+
+          '<span class="apEnd '+(away?'is-warn':'is-good')+'">'+escapeHtml(GakuseiRoster.statusOf(row))+'</span></button></li>';
+      }
+      function panelHtml(tab){
+        const sum=GakuseiRoster.facts(tab.rows),groups=GakuseiRoster.byYear(tab.rows);
+        return '<p class="apFactsLine">'+rosterCount(sum.total,'student')+' · <span class="is-good">'+sum.active+' active</span>'+(sum.away?' · <span class="is-warn">'+sum.away+' on leave</span>':'')+'</p>'+
+          (tab.rows.length?groups.map(group=>(tab.single?'':'<h2 class="rsYear">'+rosterYear(group.level)+'<span>'+group.rows.length+'</span></h2>')+'<ol class="apRows">'+group.rows.map(rowHtml).join('')+'</ol>').join(''):'<p class="apEmpty">No current student was found.</p>')+
+          PhoneApp.credit;
+      }
+
+      function open(house){
+        const element=PhoneApp.page({title:house==='all'?'All Gakusei':ROSTER_HOUSES.find(([key])=>key===house)[1],className:'apRoster'+(house==='all'?'':' dorm-'+house),
+          html:'<div class="apChips" role="tablist" aria-label="Lists"></div><div class="rsTrack"></div><div class="rsDock"><div class="cpChosen" hidden></div><div class="rsCopy"></div></div>'});
+        element.querySelector('.apBar').insertAdjacentHTML('beforeend','<button type="button" class="rsSelect" data-choose="mode" aria-pressed="false">Select</button>');
+        const strip=element.querySelector('.apChips'),track=element.querySelector('.rsTrack'),heading=element.querySelector('.apBar h1');
+        let tabs=[],at=house==='all'?0:1,wanted=-1,timer=0;
+        const list=()=>tabs[at]?tabs[at].rows:[];
+        const ticks=GakuseiTicks(element,list,()=>copy.paint());
+        const copy=GakuseiCopy.attach(element.querySelector('.rsCopy'),list,()=>tabs[at]?tabs[at].house:'',ticks);
+
+        function fill(index){
+          const panel=track.children[index];
+          if(!panel||panel.dataset.ready||!tabs[index])return;
+          panel.dataset.ready='1';
+          panel.innerHTML=panelHtml(tabs[index]);
+          bindGradImages(panel);
+        }
+        function show(index){
+          at=index;
+          [index,index+1,index-1].forEach(fill);
+          Array.from(strip.children).forEach((chip,position)=>{
+            chip.classList.toggle('is-on',position===index);
+            chip.setAttribute('aria-selected',String(position===index));
+          });
+          const chip=strip.children[index];
+          if(chip)strip.scrollTo({left:chip.offsetLeft-(strip.clientWidth-chip.offsetWidth)/2,behavior:'smooth'});
+          ROSTER_HOUSES.forEach(([key])=>element.classList.toggle('dorm-'+key,key===tabs[index].house));
+          heading.textContent=tabs[index].title;
+          ticks.paint();
+          copy.paint();
+        }
+        const place=()=>{if(track.clientWidth)track.scrollLeft=at*track.clientWidth};
+        function draw(){
+          element.classList.toggle('is-waiting',!GakuseiRoster.ready());
+          if(!GakuseiRoster.ready()){
+            strip.innerHTML='';
+            track.innerHTML='<div class="rsPanel">'+(GakuseiRoster.error()?PhoneApp.notice(GakuseiRoster.error(),'PhoneRoster.retry()'):PhoneApp.skeleton('rows',9))+'</div>';
+            return;
+          }
+          tabs=tabsFor(house);
+          at=Math.min(at,tabs.length-1);
+          strip.innerHTML=tabs.map((tab,index)=>'<button type="button" role="tab" class="'+(tab.house?'dorm-'+tab.house:'')+'" data-tab="'+index+'">'+tab.label+' <i>'+tab.rows.length+'</i></button>').join('');
+          track.innerHTML=tabs.map(()=>'<div class="rsPanel" role="tabpanel" data-keep-scroll></div>').join('');
+          show(at);
+          place();
+        }
+        async function refresh(){
+          const before=GakuseiRoster.stamp();
+          const ok=await GakuseiRoster.load();
+          if(!element.isConnected)return;
+          /* a list that is already on screen is only replaced when it was empty */
+          if(!before||!ok&&!GakuseiRoster.ready())draw();
+        }
+        again=()=>{track.innerHTML='<div class="rsPanel">'+PhoneApp.skeleton('rows',9)+'</div>';refresh()};
+
+        strip.addEventListener('click',event=>{
+          const chip=event.target.closest('[data-tab]');
+          if(!chip)return;
+          const index=Number(chip.dataset.tab);
+          if(index===at){track.children[index].scrollTo({top:0,behavior:'smooth'});return}
+          const near=Math.abs(index-at)===1;
+          wanted=index;
+          show(index);
+          track.scrollTo({left:index*track.clientWidth,behavior:near?'smooth':'instant'});
+        });
+        track.addEventListener('scroll',()=>{
+          if(!track.clientWidth||!tabs.length)return;
+          const index=Math.max(0,Math.min(tabs.length-1,Math.round(track.scrollLeft/track.clientWidth)));
+          clearTimeout(timer);
+          if(wanted>=0){
+            if(index===wanted)wanted=-1;
+            else timer=setTimeout(()=>{wanted=-1;if(index!==at)show(index)},160);
+            return;
+          }
+          if(index!==at)show(index);
+        },{passive:true});
+        /* rotating the phone, or coming back from a record, keeps the same list */
+        if(window.ResizeObserver)new ResizeObserver(()=>{if(wanted<0)place()}).observe(track);
+
+        draw();
+        refresh();
+      }
+      return{open,retry:()=>{if(again)again()}};
+    })();
+    window.PhoneRoster=PhoneRoster;
+    window.GakuseiRoster=GakuseiRoster;
 
     /* Lists are sorted by house; take faces from each house in turn so the
        preview shows a mix, and prefer students who have a photo. */
@@ -8267,23 +9078,6 @@ async function requestPdf(mode,sheetName,button){
       },options));
     }
 
-    function nenseiDesktopGroup(group){
-      const rows=Array.isArray(group.rows)?group.rows:[];
-      const leave=rows.filter(row=>row.statusCode==='ON_LEAVE').length;
-      return recapGroupHtml(group.title||'-',rows,[[rows.length-leave,'active','is-good'],[leave,'on leave','is-warn']],{
-        tableClass:'gradTable--nensei',
-        head:['No.','','Gakusei ID','X Username','House','Status'].map(label=>label?'<span role="columnheader">'+label+'</span>':'<span role="columnheader" class="gradGakuseiHead">Gakusei</span>').join(''),
-        row:(row,index)=>
-          '<span class="gradCellNo" role="cell">'+(index+1)+'</span>'+
-          gradPhotoCell(row,row.asrama||'House')+
-          gradNameCell(row,true)+
-          '<span class="gradCellId" role="cell">'+escapeHtml(row.nomorId||'-')+'</span>'+
-          '<span class="gradCellText" role="cell">'+escapeHtml(row.usernameX||'-')+'</span>'+
-          '<span class="gradCellHouse" role="cell">'+escapeHtml(row.asrama||'-')+'</span>'+
-          '<span role="cell"><span class="recapStatusBadge '+(row.statusCode==='ON_LEAVE'?'leave':'active')+'">'+escapeHtml(row.statusLabel||'-')+'</span></span>'
-      });
-    }
-
     function promotionDesktopGroup(label,rows,promoted,retained){
       return recapGroupHtml(label,rows,[[promoted,'promoted','is-good'],[retained,'retained','is-warn'],[rows.length-promoted-retained,'unspecified','']],{
         tableClass:'gradTable--promotion',
@@ -8298,210 +9092,6 @@ async function requestPdf(mode,sheetName,button){
           '<span class="gradCellText" role="cell">'+escapeHtml(row.rankingResult||'-')+'</span>'+
           '<span class="gradCellText" role="cell">'+escapeHtml(row.remarks||'-')+'</span>'
       });
-    }
-
-    async function openNenseiRecap(){
-      closePromotionRecap();
-      nenseiData=null;
-      $('nenseiModal').classList.remove('hidden');
-      $('nenseiModal').querySelector('.modalCard').scrollTop=0;
-      $('nenseiContent').innerHTML='<div class="empty">Loading current Nensei data...</div>';
-
-      try{
-        const data=await GakuseiDataService.getCurrentNenseiRecap();
-        if(!data||!data.success){
-          $('nenseiContent').innerHTML='<div class="empty">'+escapeHtml(data&&data.message||'Unable to load.')+'</div>';
-          return;
-        }
-
-        nenseiData=data;
-        renderNenseiRecap(data);
-      }catch(error){
-        $('nenseiContent').innerHTML='<div class="empty">'+escapeHtml(error.message||error)+'</div>';
-      }
-    }
-
-    function closeNenseiRecap(){
-      $('nenseiModal').classList.add('hidden');
-    }
-
-    function renderNenseiRecap(data){
-      text(
-        'nenseiModalSub',
-        'Source: '+(data.sourceTitle||'PENDATAAN GAKUSEI')+
-        ' • Updated: '+(data.generatedAt||'-')
-      );
-
-      const summary=data.summary||{};
-      const groups=Array.isArray(data.groups)?data.groups:[];
-      let html=
-        '<div class="summary">'+
-          summaryCard('Total Students',summary.total||0)+
-          summaryCard('Active',summary.active||0)+
-          summaryCard('On Leave',summary.onLeave||0)+
-          summaryCard('Nensei Detected',summary.detected||0)+
-        '</div>'+
-        recapToolbarHtml(groups.length)+
-        '<div class="nenseiRecapBody gradList">';
-
-      if(!groups.length){
-        html+='<div class="empty">No current student records were found.</div>';
-      }else{
-        html+=groups.map(nenseiDesktopGroup).join('');
-      }
-
-      html+='</div>';
-      $('nenseiContent').innerHTML=html;
-      bindGradImages($('nenseiContent'));
-    }
-
-    async function openNenseiDocumentReview(){
-      if(!nenseiData||pdfBusy)return;
-
-      pdfBusy=true;
-      showPdf('Preparing Nensei Recap review...');
-
-      try{
-        const pages=createNenseiRecapPages(nenseiData);
-        await openDocumentReview({
-          title:'NENSEI RECAP',
-          subtitle:'Source: '+(nenseiData.sourceTitle||'PENDATAAN GAKUSEI')+' • '+pages.length+' page'+(pages.length===1?'':'s'),
-          fileName:'MAHOUTOKORO_NENSEI_RECAP_CURRENT_STUDENTS.pdf',
-          pages,
-          documentData:{kind:'nensei',data:nenseiData}
-        });
-        setStatus('Nensei Recap is ready in the review window.');
-      }catch(error){
-        setStatus('Document error: '+(error.message||error));
-      }finally{
-        pdfBusy=false;
-        hidePdf();
-      }
-    }
-
-    function createNenseiRecapPages(data){
-      const groups=Array.isArray(data&&data.groups)?data.groups:[];
-      const pages=[];
-
-      groups.forEach(group=>{
-        const chunks=paginateNenseiRows(group.rows||[]);
-        if(!chunks.length)chunks.push([]);
-
-        chunks.forEach((pageRows,pageIndex)=>{
-          pages.push(createNenseiRecapPage(data,group,pageRows,pageIndex,chunks.length));
-        });
-      });
-
-      if(!pages.length){
-        pages.push(createNenseiRecapPage(data,{title:'NENSEI RECAP',rows:[]},[],0,1));
-      }
-
-      return pages;
-    }
-
-    function createNenseiRecapPage(data,group,pageRows,pageIndex,totalPages){
-      const page=pdfPage('nenseiRecapPage');
-      const groupRows=Array.isArray(group.rows)?group.rows:[];
-      const firstNumber=paginateNenseiRows(groupRows)
-        .slice(0,pageIndex)
-        .reduce((sum,rows)=>sum+rows.length,0)+1;
-
-      const header=document.createElement('div');
-      header.className='nenseiDocumentHeader';
-      header.innerHTML=
-        '<div><img class="nenseiDocumentLogo" src="'+PROMOTION_LOGO_DATA_URL+'" alt="Mahoutokoro"></div>'+
-        '<div>'+
-          '<div class="nenseiDocumentJp jp">学年別在籍者一覧</div>'+
-          '<div class="nenseiDocumentTitle">NENSEI RECAP</div>'+
-          '<div class="nenseiDocumentSub">Current Student Classification by Nensei and House</div>'+
-        '</div>';
-      page.appendChild(header);
-
-      const banner=document.createElement('div');
-      banner.className='nenseiDocumentBanner';
-      banner.innerHTML=
-        '<div class="nenseiDocumentBannerTitle">'+escapeHtml(group.title||'-')+'</div>'+
-        '<div class="nenseiDocumentBannerMeta">'+
-          'SOURCE '+escapeHtml(data.sourceTitle||'PENDATAAN GAKUSEI')+
-          ' • GROUP TOTAL '+groupRows.length+
-          ' • PAGE '+(pageIndex+1)+' OF '+totalPages+
-        '</div>';
-      page.appendChild(banner);
-
-      const summary=document.createElement('div');
-      summary.className='nenseiDocumentSummary';
-      summary.textContent=
-        'TOTAL STUDENTS: '+Number(data.summary&&data.summary.total||0)+
-        '  •  ACTIVE: '+Number(data.summary&&data.summary.active||0)+
-        '  •  ON LEAVE: '+Number(data.summary&&data.summary.onLeave||0);
-      page.appendChild(summary);
-
-      if(!pageRows.length){
-        const empty=document.createElement('div');
-        empty.className='promotionEmpty';
-        empty.textContent='NO STUDENT RECORDS IN THIS GROUP.';
-        page.appendChild(empty);
-      }else{
-        const table=document.createElement('table');
-        table.className='nenseiDocumentTable';
-        table.innerHTML=
-          '<thead><tr>'+
-            '<th>NO.</th>'+
-            '<th>GAKUSEI ID</th>'+
-            '<th>LATIN NAME</th>'+
-            '<th>KANJI NAME</th>'+
-            '<th>X USERNAME</th>'+
-            '<th>HOUSE</th>'+
-            '<th>STATUS</th>'+
-          '</tr></thead>';
-
-        const tbody=document.createElement('tbody');
-        pageRows.forEach((row,index)=>{
-          const tr=document.createElement('tr');
-          const values=[
-            firstNumber+index,
-            row.nomorId||'-',
-            row.namaLatin||'-',
-            row.namaKanji||'-',
-            row.usernameX||'-',
-            row.asrama||'-',
-            row.statusLabel||'-'
-          ];
-
-          values.forEach((value,columnIndex)=>{
-            const td=document.createElement('td');
-            td.textContent=String(value==null||value===''?'-':value);
-            if(columnIndex===3)td.className='nenseiKanjiCell';
-            tr.appendChild(td);
-          });
-          tbody.appendChild(tr);
-        });
-
-        table.appendChild(tbody);
-        page.appendChild(table);
-      }
-
-      const footer=document.createElement('div');
-      footer.className='nenseiDocumentFooter';
-      footer.textContent=
-        'MAHOUTOKORO • NENSEI RECAP • '+
-        (group.title||'-')+
-        ' • '+(pageIndex+1)+' / '+totalPages;
-      page.appendChild(footer);
-
-      return page;
-    }
-
-    function paginateNenseiRows(rows){
-      const source=Array.isArray(rows)?rows:[];
-      if(!source.length)return [];
-
-      const MAX_ROWS_PER_PAGE=25;
-      const pages=[];
-      for(let index=0;index<source.length;index+=MAX_ROWS_PER_PAGE){
-        pages.push(source.slice(index,index+MAX_ROWS_PER_PAGE));
-      }
-      return pages;
     }
 
     function setPromotionDetailEnabled(enabled){
@@ -8671,7 +9261,6 @@ async function requestPdf(mode,sheetName,button){
     }
 
     async function openPromotionRecap(){
-      closeNenseiRecap();
       promotionData=null;
       promotionPublishedCatalog=[];
       promotionCatalogLatestNumber=-1;
@@ -8782,6 +9371,8 @@ async function requestPdf(mode,sheetName,button){
       showPdf('Preparing Nensei Promotion Recap review...');
 
       try{
+        /* page breaks are measured, so the fonts must be there first */
+        await loadDecreeFonts(JSON.stringify((promotionData.rows||[]).map(row=>[row.namaLatin,row.namaKanji,row.asrama,row.remarks,row.gradeStatus,row.rankingResult]))+' 年生 ō 0123456789 Nensei Promotion Recap');
         const pages=createPromotionPages(promotionData);
         await openDocumentReview({
           title:'NENSEI PROMOTION RECAP',
@@ -8799,212 +9390,11 @@ async function requestPdf(mode,sheetName,button){
       }
     }
 
-    function normalizePromotionStatus(value){
-      return String(value||'')
-        .normalize('NFKC')
-        .trim()
-        .toUpperCase();
-    }
 
-    function createPromotionPages(data){
-      const allRows=Array.isArray(data&&data.rows)?data.rows:[];
-      const promotedRows=allRows.filter(row=>normalizePromotionStatus(row.gradeStatus).includes('PROMOTED'));
-      const retainedRows=allRows.filter(row=>normalizePromotionStatus(row.gradeStatus).includes('RETAINED'));
 
-      return [
-        ...createPromotionGroupPages(data,promotedRows,{
-          title:'PROMOTED STUDENTS',
-          className:'promotedGroup'
-        }),
-        ...createPromotionGroupPages(data,retainedRows,{
-          title:'RETAINED STUDENTS',
-          className:'retainedGroup'
-        })
-      ];
-    }
 
-    function createPromotionGroupPages(data,rows,group){
-      /*
-       * Satu status selalu dimulai pada lembar baru.
-       * Di dalam status yang sama, siswa dimasukkan sebanyak
-       * mungkin ke halaman aktif. Halaman baru hanya dibuat
-       * ketika tinggi tabel diperkirakan sudah tidak cukup.
-       */
-      const pageChunks=paginatePromotionRows(rows);
-      if(!pageChunks.length)pageChunks.push([]);
 
-      return pageChunks.map((pageRows,pageIndex)=>{
-        const page=pdfPage('promotionPage');
-        const totalPages=pageChunks.length;
-        const firstNumber=pageChunks
-          .slice(0,pageIndex)
-          .reduce((total,current)=>total+current.length,0)+1;
 
-        const header=document.createElement('div');
-        header.className='promotionHeader';
-        header.innerHTML=
-          '<div class="promotionLogoWrap">'+
-            '<img class="promotionLogo" src="'+PROMOTION_LOGO_DATA_URL+'" alt="Mahoutokoro">'+
-          '</div>'+
-          '<div>'+
-            '<div class="promotionJp jp">進級結果一覧</div>'+
-            '<div class="promotionTitle">NENSEI PROMOTION RECAP</div>'+
-            '<div class="promotionSub">Mahoutokoro Official Grade Advancement Record</div>'+
-          '</div>';
-        page.appendChild(header);
-
-        const banner=document.createElement('div');
-        banner.className='promotionGroupBanner '+group.className;
-        banner.innerHTML=
-          '<div class="promotionGroupTitle">'+escapeHtml(group.title)+'</div>'+
-          '<div class="promotionGroupMeta">'+
-            'SEMESTER '+escapeHtml(data.semesterTitle||'-')+
-            ' • GROUP TOTAL '+rows.length+
-            ' • PAGE '+(pageIndex+1)+' OF '+totalPages+
-          '</div>';
-        page.appendChild(banner);
-
-        const summary=document.createElement('div');
-        summary.className='promotionSummaryLine';
-        summary.textContent=
-          'TOTAL STUDENTS: '+Number(data.summary&&data.summary.total||0)+
-          '  •  PROMOTED: '+Number(data.summary&&data.summary.promoted||0)+
-          '  •  RETAINED: '+Number(data.summary&&data.summary.retained||0);
-        page.appendChild(summary);
-
-        if(!pageRows.length){
-          const empty=document.createElement('div');
-          empty.className='promotionEmpty';
-          empty.textContent='NO STUDENT RECORDS IN THIS CATEGORY.';
-          page.appendChild(empty);
-        }else{
-          const table=document.createElement('table');
-          table.className='promotionTable';
-          table.innerHTML=
-            '<thead><tr>'+
-              '<th>NO.</th>'+
-              '<th>GAKUSEI ID</th>'+
-              '<th>STUDENT NAME</th>'+
-              '<th>DORMITORY</th>'+
-              '<th>NENSEI</th>'+
-              '<th>RANKING</th>'+
-              '<th>REMARKS</th>'+
-            '</tr></thead>';
-
-          const tbody=document.createElement('tbody');
-
-          pageRows.forEach((row,index)=>{
-            const tr=document.createElement('tr');
-            [
-              firstNumber+index,
-              row.nomorId||'-',
-              row.namaLatin||'-',
-              row.asrama||'-',
-              row.nenseiLabel||'-',
-              row.rankingResult||'-',
-              row.remarks||'-'
-            ].forEach((value,columnIndex)=>{
-              const td=document.createElement('td');
-              td.textContent=String(value==null||value===''?'-':value);
-              if(columnIndex===2||columnIndex===6)td.style.textAlign='left';
-              tr.appendChild(td);
-            });
-            tbody.appendChild(tr);
-          });
-
-          table.appendChild(tbody);
-          page.appendChild(table);
-        }
-
-        const footer=document.createElement('div');
-        footer.className='promotionPageFooter';
-        footer.textContent=
-          'MAHOUTOKORO • NENSEI PROMOTION RECAP • '+
-          group.title+
-          ' • '+(pageIndex+1)+' / '+totalPages;
-        page.appendChild(footer);
-
-        return page;
-      });
-    }
-
-    function paginatePromotionRows(rows){
-      const source=Array.isArray(rows)?rows:[];
-      if(!source.length)return [];
-
-      /*
-       * Area vertikal aman untuk isi tabel pada lembar Legal.
-       * Header, banner, summary, dan footer sudah diperhitungkan.
-       */
-      const MAX_TABLE_HEIGHT=890;
-      const MAX_ROWS_PER_PAGE=30;
-
-      const pages=[];
-      let currentPage=[];
-      let currentHeight=0;
-
-      source.forEach(row=>{
-        const rowHeight=estimatePromotionRowHeight(row);
-
-        const pageIsFull=
-          currentPage.length>0&&(
-            currentPage.length>=MAX_ROWS_PER_PAGE||
-            currentHeight+rowHeight>MAX_TABLE_HEIGHT
-          );
-
-        if(pageIsFull){
-          pages.push(currentPage);
-          currentPage=[];
-          currentHeight=0;
-        }
-
-        currentPage.push(row);
-        currentHeight+=rowHeight;
-      });
-
-      if(currentPage.length)pages.push(currentPage);
-      return pages;
-    }
-
-    function estimatePromotionRowHeight(row){
-      const safeRow=row||{};
-
-      /*
-       * Perkiraan jumlah baris berdasarkan lebar kolom PDF.
-       * Remarks diberi ruang paling besar, lalu nama siswa.
-       */
-      const nameLines=estimateWrappedLines(safeRow.namaLatin,29);
-      const dormLines=estimateWrappedLines(safeRow.asrama,15);
-      const nenseiLines=estimateWrappedLines(safeRow.nenseiLabel,13);
-      const rankingLines=estimateWrappedLines(safeRow.rankingResult,14);
-      const remarksLines=estimateWrappedLines(safeRow.remarks,48);
-
-      const lineCount=Math.max(
-        1,
-        nameLines,
-        dormLines,
-        nenseiLines,
-        rankingLines,
-        remarksLines
-      );
-
-      /*
-       * Satu baris normal kira-kira 25 px.
-       * Tambahan baris teks menambah sekitar 10 px.
-       */
-      return 25+Math.max(0,lineCount-1)*10;
-    }
-
-    function estimateWrappedLines(value,charactersPerLine){
-      const text=String(value==null||value===''?'-':value)
-        .replace(/\s+/g,' ')
-        .trim();
-
-      return Math.max(
-        1,
-        Math.ceil(text.length/Math.max(1,charactersPerLine))
-      );
-    }
 
     async function buildAcademicPdf(payload){
       if(!payload||!payload.success)throw new Error('Invalid document payload.');
@@ -9015,9 +9405,11 @@ async function requestPdf(mode,sheetName,button){
       const availableRecords=(copy.records||[]).filter(record=>record.sourceAvailable!==false);
       if(!availableRecords.length)throw new Error('No recorded semester is available for this document.');
 
+      /* page breaks are measured, so the fonts must be there first */
+      await loadDecreeFonts(JSON.stringify([copy.student,copy.records,copy.contributions,copy.unrecordedAchievements])+' 年生 魔法所 ō 0123456789 Academic Transcript');
       const pages=copy.mode==='transcript'
         ? createTranscriptPages(copy)
-        : availableRecords.map(record=>createReportPage(copy,record));
+        : availableRecords.reduce((all,record)=>all.concat(createLetterPages(copy,record)),[]);
 
       const isTranscript=copy.mode==='transcript';
       await openDocumentReview({
@@ -9033,167 +9425,803 @@ async function requestPdf(mode,sheetName,button){
       return 'reviewed';
     }
 
-    function createReportPage(payload,record){
-      return createAcademicRecordPage(payload,record,{
-        documentType:'report',
-        pageNumber:1,
-        totalPages:1
+const decreeKnown=value=>{const v=String(value==null?'':value).replace(/\s+/g,' ').trim();return v&&!/^[-–—]+$/.test(v)?v:''};
+const decreeValue=value=>escapeHtml(decreeKnown(value)||'–');
+/* "1ST RANK" → "1st rank", "PROMOTED" → "Promoted" */
+function decreeSentence(value){
+  const v=gakuseiYear(decreeKnown(value)).toLocaleLowerCase('en-US');
+  return v.replace(/^\p{L}/u,letter=>letter.toLocaleUpperCase('en-US'));
+}
+const decreeList=(items,last)=>items.length<2?items.join(''):items.slice(0,-1).join(', ')+' '+last+' '+items[items.length-1];
+/* "光明の指導者 (Kōmyō no Shidōsha / Pembimbing Cahaya Sihir)" → brush kanji + reading */
+function decreeTitle(value){
+  const raw=String(value==null?'':value).normalize('NFKC').replace(/\s+/g,' ').trim();
+  const match=raw.match(/^([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー・々〆]+)\s*(.*)$/u);
+  if(!match)return{kanji:'',reading:raw||'–'};
+  let reading=match[2].replace(/^[—–\-:·]\s*/,'');
+  const wrapped=reading.match(/^\(([^()]*)\)$/);
+  if(wrapped)reading=wrapped[1];
+  reading=reading.replace(/\s*\(([^()]*)\)\s*$/,', $1').replace(/\s*\/\s*/g,', ').replace(/\s+[—–]\s+/g,', ');
+  return{kanji:match[1],reading};
+}
+
+
+
+
+/* Fonts are fetched only when such a document is opened. */
+const DECREE_FONTS='https://fonts.googleapis.com/css2?family=Cinzel:wght@500&family=Crimson+Pro:ital,wght@0,400;0,700;1,400&family=Yuji+Boku&display=swap';
+let decreeFontLink=null;
+async function loadDecreeFonts(words){
+  if(!decreeFontLink)decreeFontLink=new Promise(resolve=>{
+    const link=document.createElement('link');
+    link.rel='stylesheet';link.crossOrigin='anonymous';link.href=DECREE_FONTS;
+    link.onload=()=>resolve(true);
+    link.onerror=()=>{decreeFontLink=null;link.remove();resolve(false)};
+    document.head.appendChild(link);
+  });
+  await withTimeout(decreeFontLink,5000,false);
+  await withTimeout(Promise.all([
+    ['400 24px "Crimson Pro"',words],['700 24px "Crimson Pro"',words],['italic 400 24px "Crimson Pro"',words],['500 24px "Cinzel"',words],
+    ['400 24px "Yuji Boku"',(words.match(/[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff]/g)||['年']).join('')]
+  ].map(([font,sample])=>document.fonts.load(font,sample).catch(()=>null))),6000,null);
+}
+
+/* For the download, embed only the font pieces whose letters appear on the
+   page: complete, small, and never cut off by the generic font timeout. */
+const decreeFontPieces=new Map();
+async function decreeFontCss(page){
+  try{
+    const letters=new Set(Array.from(page.textContent||'').map(letter=>letter.codePointAt(0)));
+    const css=await(await fetch(DECREE_FONTS)).text();
+    const faces=(css.match(/@font-face\s*\{[^}]*\}/g)||[]).filter(face=>{
+      const range=(face.match(/unicode-range:\s*([^;}]+)/i)||[])[1];
+      if(!range)return true;
+      return range.split(',').some(part=>{
+        const [from,to]=part.trim().replace(/^U\+/i,'').split('-'),low=parseInt(from.replace(/\?/g,'0'),16),high=parseInt((to||from).replace(/\?/g,'F'),16);
+        for(const letter of letters)if(letter>=low&&letter<=high)return true;
+        return false;
       });
-    }
+    });
+    const embedded=await Promise.all(faces.map(async face=>{
+      const url=(face.match(/url\(\s*["']?([^"')]+)["']?\s*\)/)||[])[1];
+      if(!url)return'';
+      if(!decreeFontPieces.has(url))decreeFontPieces.set(url,fetch(url).then(response=>response.blob()).then(blob=>new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob);
+      })));
+      return face.replace(url,await decreeFontPieces.get(url));
+    }));
+    return embedded.join('\n');
+  }catch(error){
+    console.warn('Decree fonts could not be embedded; using the general method.',error);
+    return'';
+  }
+}
+
 
     
 
 
-function createTranscriptPages(payload){
-  const model=buildTranscriptModel(payload.records||[],payload.contributions||[]);
-  const sourceRows=model.subjectRows.length?model.subjectRows:[{
-    subjectLabel:'',
-    score:''
-  }];
+/* =====================================================================
+   V185 — ACADEMIC TRANSCRIPT AS A LETTER FROM THE SCHOOL
+   Subjects appear once with a column per year. Achievements and
+   contributions flow over as many pages as they need, so nothing is ever
+   cut off. The letter itself is shared with the Student Academic Record.
+   Filtering, scores and graduation rules (buildTranscriptModel) are unchanged.
+   ===================================================================== */
+function transcriptElement(tag,className,html,parent){
+  const element=document.createElement(tag);
+  if(className)element.className=className;
+  if(html)element.innerHTML=html;
+  if(parent)parent.appendChild(element);
+  return element;
+}
+const transcriptYear=value=>{
+  const year=gakuseiYear(decreeKnown(value));
+  return/^[1-9]年生$/.test(year)?year.charAt(0)+'<span lang="ja">年生</span>':escapeHtml(year||'–');
+};
+const transcriptTerm=value=>escapeHtml((decreeKnown(value).match(/\d+\s*A\.\s*R\.?/i)||[decreeKnown(value)||'–'])[0]);
 
-  /*
-   * Transcript pagination policy:
-   * 1) Keep the complete transcript on one page when it is genuinely safe.
-   * 2) If the supplementary records would enter the protected Hanko/footer
-   *    zone, move them to a continuation page.
-   * 3) For GRADUATED transcripts only, if ACHIEVEMENTS + CONTRIBUTIONS still
-   *    cannot coexist safely on that continuation page, keep ACHIEVEMENTS on
-   *    page 2 and move CONTRIBUTIONS to page 3. Every generated page keeps
-   *    the same identity/header treatment and its own official Hanko area.
-   *
-   * This is layout-only. Academic filtering, score calculations, graduation
-   * rules, achievement data, and contribution data remain unchanged.
-   */
-  const rowsPerTable=Math.max(1,Math.ceil(sourceRows.length/2));
-  const tables=[
-    sourceRows.slice(0,rowsPerTable),
-    sourceRows.slice(rowsPerTable)
-  ];
-  const baseSettings={
-    tables,
-    rowsPerTable,
-    totalRows:sourceRows.length
+/* one row per subject, one column per year */
+function transcriptSubjectRows(rows){
+  const subjects=new Map(),last=Math.max(6,...rows.map(row=>Number(row.nensei)||0));
+  rows.forEach(row=>{
+    const name=String(row.subjectName||'').replace(/\s+/g,' ').trim().replace(/\s*[1-7]\s*(?:年\s*生|NENSEI)\s*$/i,'')||'–';
+    const key=name.toLocaleLowerCase('en-US');
+    if(!subjects.has(key))subjects.set(key,{name,marks:Array.from({length:last},()=>[])});
+    subjects.get(key).marks[Math.max(1,Number(row.nensei)||1)-1].push(row.score);
+  });
+  return{last,list:Array.from(subjects.values())};
+}
+
+function transcriptSections(model,graduated){
+  const {last,list}=transcriptSubjectRows(model.subjectRows);
+  const years=Array.from({length:last},(_,index)=>index+1);
+  const table=(className,head)=>()=>{
+    const block=transcriptElement('table',className,head||'');
+    return{block,rows:transcriptElement('tbody','','',block)};
+  };
+  const LIST='<colgroup><col><col><col><col><col></colgroup>';
+  const sections=[{
+    title:'',one:'subject',few:'subjects',
+    open:table('tsMarks'+(last>6?' is-seven':'')+(list.length>8?' is-many':''),'<thead><tr><th>Subject</th>'+years.map(year=>'<th>'+transcriptYear(year+' NENSEI')+'</th>').join('')+'</tr></thead>'),
+    rows:list.map(subject=>'<td>'+escapeHtml(subject.name)+'</td>'+subject.marks.map(marks=>'<td'+(marks.length>1?' class="is-pair"':'')+'>'+(marks.length?marks.map(escapeHtml).join('<br>'):'<i>–</i>')+'</td>').join(''))
+  },{
+    title:'Achievements',one:'achievement',few:'achievements',none:'No achievement is recorded.',open:table('tsList',LIST),
+    rows:model.achievementRows.map(item=>{
+      const title=decreeTitle(item.title),[reading,...meaning]=title.reading.split(/,\s+(?=.)/);
+      return(title.kanji
+        ?'<td><b lang="ja" class="'+(title.kanji.length>9?'is-longest':title.kanji.length>6?'is-long':'')+'">'+escapeHtml(title.kanji)+'</b></td><td>'+escapeHtml(reading)+(meaning.length?'<em>'+escapeHtml(meaning.join(', '))+'</em>':'')+'</td>'
+        :'<td colspan="2">'+escapeHtml(title.reading)+'</td>')+
+        '<td>'+escapeHtml(formatAchievementTitleCase(item.achievement||'-'))+'</td><td>'+transcriptYear(item.nensei)+'</td><td>'+transcriptTerm(item.semester)+'</td>';
+    })
+  }];
+  if(graduated)sections.push({
+    title:'Contributions',one:'contribution',few:'contributions',none:'No contribution is recorded.',open:table('tsList',LIST),
+    rows:model.contributionRows.map(item=>'<td colspan="2">'+decreeValue(item.officeEvent)+'</td><td>'+decreeValue(item.contribution)+'</td><td>'+transcriptYear(item.nensei)+'</td><td>'+transcriptTerm(item.semester)+'</td>')
+  });
+  return sections;
+}
+
+function transcriptSheet(payload,model,first){
+  const student=payload.student||{},graduated=Boolean(student.isGraduated);
+  const id=decreeValue(student.nomorId),house=escapeHtml(letterHouse(student));
+  const dates=graduated?[['Enrolled',student.enrollmentDate],['Graduated',student.graduationDate]].filter(([,value])=>decreeKnown(value)).map(([label,value])=>[label,decreeValue(value)]):[];
+  const sheet=letterSheet(payload,{
+    title:'Academic Transcript',first,className:'transcriptLetter',
+    facts:[['Gakusei ID',id],['House',house||'–'],...dates],
+    brief:[id,house].filter(Boolean).join(', ')
+  });
+  if(first){
+    const mark=(label,value,main)=>'<div'+(main?' class="is-main"':'')+'><strong><span>'+escapeHtml(formatTranscriptMark(value)||'–')+'</span></strong><em>'+label+'</em></div>';
+    transcriptElement('div','tsScores'+(graduated?'':' is-single'),graduated
+      ?mark('Study result',model.studyResult)+mark('Final score',model.finalScore,true)+mark('Devoted Student',model.devotedStudentMark)
+      :mark('Study result',model.studyResult,true),sheet.flow);
+    if(graduated&&decreeKnown(model.devotedStudentTitle))
+      transcriptElement('div','tsThesis','<em>Devoted Student title</em><strong>'+escapeHtml(model.devotedStudentTitle)+'</strong>',sheet.flow);
+  }
+  sheet.flow=transcriptElement('div','tsFlow','',sheet.flow);
+  sheet.more=transcriptElement('p','tsMore','',sheet.flow.parentElement);
+  return sheet;
+}
+
+/* Fill page after page. A heading never stays behind with a single row. */
+function composeTranscript(payload,model,host,closeness){
+  const graduated=Boolean(payload.student&&payload.student.isGraduated),sections=transcriptSections(model,graduated),sheets=[];
+  const turn=()=>{
+    const sheet=transcriptSheet(payload,model,!sheets.length);
+    if(closeness)sheet.page.classList.add('is-close',closeness>1?'is-closest':'is-closer');
+    host.appendChild(sheet.page);
+    fitLetterName(sheet.latin);
+    sheets.push(sheet);
+    return sheet;
+  };
+  let sheet=turn();
+  sections.forEach((section,part)=>{
+    if(!section.rows.length){
+      if(!section.none)return;
+      const note=transcriptElement('div','tsNone','<h2>'+section.title+'</h2><p>'+section.none+'</p>',sheet.flow);
+      if(sheet.full()){note.remove();sheet=turn();sheet.flow.appendChild(note)}
+      return;
+    }
+    let index=0;
+    while(index<section.rows.length){
+      const block=transcriptElement('section','',section.title?'<h2>'+section.title+(index?', continued':'')+'</h2>':'',sheet.flow);
+      const table=section.open();
+      block.appendChild(table.block);
+      block.dataset.part=String(part);
+      const start=index,fresh=sheet.flow.children.length===1;
+      while(index<section.rows.length){
+        const row=transcriptElement('tr','',section.rows[index],table.rows);
+        if(sheet.full()&&!(fresh&&index===start)){row.remove();break}
+        index++;
+      }
+      if(index===section.rows.length)break;
+      if(!fresh&&index-start<2){block.remove();index=start}
+      sheet=turn();
+    }
+  });
+  sheets.forEach((item,number)=>{
+    item.number(number+1,sheets.length);
+    if(number===sheets.length-1)return;
+    const coming=sections.map((section,part)=>{
+      const rest=sheets.slice(number+1).reduce((sum,later)=>sum+later.flow.querySelectorAll('[data-part="'+part+'"] tbody tr').length,0);
+      return rest?rest+(rest<section.rows.length?' more ':' ')+(rest===1?section.one:section.few):'';
+    }).filter(Boolean);
+    if(coming.length)item.more.textContent=decreeList(coming,'and')+(number+2===sheets.length?' on page '+sheets.length:' on the following pages');
+  });
+  return sheets.map(item=>item.page);
+}
+
+function createTranscriptPages(payload){
+  const model=buildTranscriptModel(payload.records||[],payload.contributions||[],payload.unrecordedAchievements||[]);
+  const host=transcriptElement('div','','',document.body);
+  host.setAttribute('aria-hidden','true');
+  host.style.cssText='position:fixed;left:-20000px;top:0;width:816px;visibility:hidden;pointer-events:none;z-index:-2147483647';
+  try{
+    let pages=composeTranscript(payload,model,host,0);
+    /* closer rows only when they save a page of a short transcript, and no
+       closer than needed; long ones simply take more pages */
+    if(pages.length===2||pages.length===3){
+      const closest=composeTranscript(payload,model,host,2);
+      if(closest.length<pages.length){
+        const closer=composeTranscript(payload,model,host,1);
+        pages=closer.length===closest.length?closer:closest;
+      }
+    }
+    pages.forEach(page=>page.remove());
+    return pages;
+  }finally{
+    host.remove();
+  }
+}
+
+/* =====================================================================
+   V185 — SCHOOL DOCUMENTS AS LETTERS
+   An ivory letter in a black envelope lined with maroon: gilt edges, an
+   embossed frame, blind waves, the school seal pressed into the paper, a
+   portrait stamp and gold wax. The paper is drawn here once per visit, so it
+   adds no downloads. Used by the Student Academic Record, the Academic
+   Transcript and the Nensei Promotion Recap; long ones continue on further
+   pages and nothing is left out.
+   ===================================================================== */
+const LETTER_ART={
+  seal:'data:image/webp;base64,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',
+  wax:'data:image/webp;base64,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'
+};
+
+const LetterPaper=(()=>{
+  const W=1632,H=2688,MID=816,TOP=196,LEFT=140,RIGHT=1492;
+  const FOIL=[[0,154,116,68],[.12,201,160,102],[.24,241,220,175],[.33,199,159,99],[.47,165,125,73],[.6,224,192,138],[.7,247,232,198],[.8,198,156,95],[1,154,116,68]];
+  /* where the school seal is pressed: centre and size */
+  const SEALS={letter:[1264,752,300],recap:[1280,564,216]};
+  const done=new Map();
+  const sheet=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
+  const soft=(a,b,v)=>{const t=Math.max(0,Math.min(1,(v-a)/(b-a)));return t*t*(3-2*t)};
+  /* the same seed every time: a letter always looks the same */
+  const dice=seed=>()=>{
+    seed=seed+0x6D2B79F5|0;
+    let t=Math.imul(seed^seed>>>15,1|seed);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return((t^t>>>14)>>>0)/4294967296;
   };
 
-  const singlePage=createTranscriptPage(payload,model,{
-    ...baseSettings,
-    includeSupplemental:true,
-    pageNumber:1,
-    totalPages:1
-  });
-
-  if(transcriptPageKeepsHankoSafe(singlePage)){
-    return [singlePage];
+  /* Gaussian blur; edges wrap so that a tile repeats without a seam */
+  function blur(source,w,h,sigma){
+    const reach=Math.ceil(sigma*3),kernel=[];let total=0;
+    for(let i=-reach;i<=reach;i++){const v=Math.exp(-i*i/(2*sigma*sigma));kernel.push(v);total+=v}
+    let from=source;
+    [[1,0],[0,1]].forEach(([dx])=>{
+      const to=new Float32Array(w*h);
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        let sum=0;
+        for(let i=-reach;i<=reach;i++)sum+=kernel[i+reach]*(dx?from[y*w+((x+i)%w+w)%w]:from[((y+i)%h+h)%h*w+x]);
+        to[y*w+x]=sum/total;
+      }
+      from=to;
+    });
+    return from;
+  }
+  /* a height map lit from the upper left */
+  function light(height,w,h,strength){
+    const lit=new Float32Array(w*h);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const gx=height[y*w+(x+1)%w]-height[y*w+(x+w-1)%w],gy=height[(y+1)%h*w+x]-height[(y+h-1)%h*w+x];
+      lit[y*w+x]=-(gx*.31+gy*.39)*strength;
+    }
+    return lit;
+  }
+  function cotton(size){
+    const height=new Float32Array(size*size);
+    [[1.1,.55,3],[3.2,.9,4],[9,1.6,5]].forEach(([sigma,weight,seed])=>{
+      const r=dice(seed),raw=new Float32Array(size*size);
+      for(let i=0;i<raw.length;i++)raw[i]=r()+r()+r()+r()-2;
+      const smooth=blur(raw,size,size,sigma);
+      let power=0;for(let i=0;i<smooth.length;i++)power+=smooth[i]*smooth[i];
+      const gain=weight/Math.sqrt(power/smooth.length);
+      for(let i=0;i<smooth.length;i++)height[i]+=smooth[i]*gain;
+    });
+    return light(height,size,size,.021);
+  }
+  /* seigaiha: rows of overlapping wave scales, one repeat */
+  function waves(R,rings,strength){
+    const w=2*R,h=R,height=new Float32Array(w*h);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      for(let j=5;j>=-1;j--){
+        const cy=j*R/2,off=j%2?R:0,dx=((x-off+R)%w+w)%w-R,r=Math.hypot(dx,y-cy);
+        if(r<R&&y<=cy){const t=r/R;height[y*w+x]=(.5+.5*Math.cos(t*rings*2*Math.PI))*soft(0,.06,1-t);break}
+      }
+    }
+    return light(blur(height,w,h,1.3),w,h,strength);
+  }
+  const foilTable=(()=>{
+    const table=new Uint8Array(1024*3);
+    for(let i=0;i<1024;i++){
+      const t=i/1023;let k=1;while(FOIL[k][0]<t)k++;
+      const a=FOIL[k-1],b=FOIL[k],f=(t-a[0])/(b[0]-a[0]);
+      for(let c=0;c<3;c++)table[i*3+c]=a[c+1]+(b[c+1]-a[c+1])*f;
+    }
+    return table;
+  })();
+  const foilAt=(x,y)=>Math.floor(((x*.0011+y*.00042)%1)*1023)*3;
+  function foilFill(x){
+    const end=1/(.0011*.0011+.00042*.00042),g=x.createLinearGradient(0,0,.0011*end*4,.00042*end*4);
+    for(let k=0;k<4;k++)FOIL.forEach(([at,a,b,c])=>g.addColorStop(Math.min(1,(k+at)/4),'rgb('+a+','+b+','+c+')'));
+    return g;
   }
 
-  const student=payload&&payload.student?payload.student:{};
-  const showContributions=Boolean(student&&student.isGraduated);
+  /* outlines, all symmetrical about the middle (d = distance from it) */
+  const flapTop=d=>d<=20?16+d/2:26+626*(d-20)/756;
+  const pocketTop=d=>2360+224*(1-d/776);
+  const foldTop=d=>d<=16?2500:d<=36?2500+8*(d-16)/20:2508+140*(d-36)/740;
+  const foldLine=d=>d<=32?2522+6*(d/32)*(d/32):2528+132*(d-32)/716;
 
-  /* Regular transcript: Contributions must never be generated. */
-  if(!showContributions){
-    const firstPage=createTranscriptPage(payload,model,{
-      ...baseSettings,
-      includeSupplemental:false,
-      pageNumber:1,
-      totalPages:2
-    });
-    const achievementPage=createTranscriptSupplementPage(payload,model,{
-      supplementMode:'achievements',
-      pageNumber:2,
-      totalPages:2
-    });
-    return [firstPage,achievementPage];
+  function paint(pixels){
+    const N=512,paper=cotton(N),big=waves(76,4,.6),small=waves(58,3,.775),r=dice(8),grain=new Float32Array(4096);
+    for(let i=0;i<4096;i++)grain[i]=(r()+r()+r()-1.5)*2.4;
+    const glowX=new Float32Array(W),sheen=new Float32Array(W);
+    for(let x=0;x<W;x++){glowX[x]=Math.exp(-(((x-MID)/900)**2));sheen[x]=1+.10*Math.exp(-(((x-560)/420)**2))}
+    for(let y=0;y<H;y++){
+      const glowY=Math.exp(-(((y-480)/900)**2)),night=Math.exp(-(((y-260)/420)**2))*18,rise=soft(1960,2500,y),row=(y%N)*N;
+      for(let x=0;x<W;x++){
+        const d=Math.abs(x+.5-MID),i=(y*W+x)*4,speck=grain[(x*7+y*131+(x*y>>3))&4095],lit=paper[row+x%N];
+        const inside=d<776,front=inside?(y-pocketTop(d))*.96:-1e3,fold=inside?(y-foldTop(d))*.982:-1e3,open=inside&&y<2648;
+        const onLetter=x>=LEFT&&x<RIGHT&&y>=TOP&&(y<2584||front<0);
+        let R,G,B;
+        if(open&&front>=0){
+          /* the front of the envelope: two side folds and the lower fold */
+          let shade=(fold>=0?1.26:1.10)*sheen[x]*(1+lit*.55)*(1+(fold>=0?small[(y%58)*116+(x+37)%116]:small[(y%58)*116+x%116]));
+          if(fold<0)shade*=1-.5*Math.exp(Math.min(0,fold+5)/16);
+          shade*=1-.30*soft(-60,0,Math.max(d-776,y-2648));
+          R=29*shade;G=23*shade;B=25*shade;
+          const edge=(fold>=0&&fold<2.2?1:0)+(front<2.2&&fold<0?1:0);
+          if(edge){R+=26;G+=22;B+=16}
+          const line=fold>=0?Math.abs(y-foldLine(d))*.982:Math.abs(y-pocketTop(d)-22)*.96,gold=Math.max(0,Math.min(1,1.9-line));
+          if(gold&&(fold>=0||fold<-3)){const f=foilAt(x,y);R+=(foilTable[f]-R)*gold;G+=(foilTable[f+1]-G)*gold;B+=(foilTable[f+2]-B)*gold}
+        }else if(onLetter){
+          const edge=Math.min(x-LEFT,RIGHT-1-x,y-TOP);
+          if(edge<4){const f=foilAt(x,y);R=foilTable[f];G=foilTable[f+1];B=foilTable[f+2]}
+          else{
+            let shade=(1+lit*.85)*(1+rise*big[(y%76)*152+x%152]);
+            if(front>-150)shade*=1-.60*Math.exp((front+8>0?0:front+8)/24);
+            R=250*shade;G=246*shade;B=237*shade;
+          }
+        }else{
+          const cap=flapTop(Math.min(d,776)),over=(y-cap)*(y<650?.77:1);
+          let shade=1;
+          if(open&&over>=0){
+            const lined=y>=672?742-d:y<=664?(y-62-602*d/728)*.77:-1;
+            if(lined>=0&&(y<=664||y<2600)){
+              const rim=y>=672?Math.min(lined,y-672):Math.min(lined,664-y);
+              R=74+night+speck*.45;G=16+night*.35+speck*.45;B=27+night*.38+speck*.45;
+              const gold=Math.max(0,Math.min(1,2.6-rim));
+              if(gold){const f=foilAt(x,y);R+=(foilTable[f]-R)*gold;G+=(foilTable[f+1]-G)*gold;B+=(foilTable[f+2]-B)*gold}
+            }else{
+              const tone=1.05*(1+lit*.55);R=29*tone;G=23*tone;B=25*tone;
+            }
+            if(y>680)shade*=1-.30*soft(-60,0,Math.max(d-776,y-2648));
+          }else{
+            const glow=glowX[x]*glowY*15,side=Math.max(0,d-776),above=Math.max(0,-(y-14-cap)*.77),below=Math.max(0,y-2662);
+            const away=Math.hypot(side,Math.max(above,below));
+            R=13+glow+speck*.5;G=10+glow*.6+speck*.5;B=10+glow*.5+speck*.5;
+            shade*=1-.75*Math.exp(-away/26);
+            if(over>-1&&y<650){const a=Math.max(0,over+1);R+=(30-R)*a;G+=(24-G)*a;B+=(26-B)*a;shade=shade+(1-shade)*a}
+          }
+          /* the letter's own shadow */
+          const sx=Math.max(146-x,x-1498,0),sy=Math.max(208-y,0);
+          if(sx<90&&sy<90)shade*=1-.62*Math.exp(-Math.hypot(sx,sy)/18);
+          R*=shade;G*=shade;B*=shade;
+        }
+        pixels[i]=R;pixels[i+1]=G;pixels[i+2]=B;pixels[i+3]=255;
+      }
+    }
   }
 
-  /*
-   * Alumni first try one shared supplementary page. Unlike the old behavior,
-   * this continuation page is measured too, so a long contribution list can
-   * never be silently clipped behind the footer or Hanko zone.
-   */
-  const combinedSupplement=createTranscriptSupplementPage(payload,model,{
-    supplementMode:'both',
-    pageNumber:2,
-    totalPages:2
-  });
-
-  if(transcriptPageKeepsHankoSafe(combinedSupplement)){
-    const firstPage=createTranscriptPage(payload,model,{
-      ...baseSettings,
-      includeSupplemental:false,
-      pageNumber:1,
-      totalPages:2
+  /* press a relief into the letter, never into the envelope */
+  function press(pixels,lit,x0,y0,w,h,flat){
+    for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){
+      const px=x0+x,py=y0+y;
+      if(px<LEFT+4||px>=RIGHT-4||py<TOP+4||py>=pocketTop(Math.abs(px+.5-MID)))continue;
+      const i=(py*W+px)*4,v=1+lit[y*w+x]-(flat?flat[y*w+x]:0);
+      pixels[i]*=v;pixels[i+1]*=v;pixels[i+2]*=v;
+    }
+  }
+  /* corners turned inwards, the Japanese way */
+  function frame(x,x0,y0,x1,y1,q){
+    x.beginPath();x.moveTo(x0+q,y0);x.lineTo(x1-q,y0);x.arc(x1,y0,q,Math.PI,Math.PI/2,true);x.lineTo(x1,y1);
+    x.moveTo(x0,y1);x.lineTo(x0,y0+q);x.arc(x0,y0,q,Math.PI/2,0,true);
+  }
+  const outer=x=>frame(x,166,222,1466,2680,30),inner=x=>frame(x,188,244,1444,2680,30);
+  function strip(x0,y0,w,h,draws){
+    const height=new Float32Array(w*h);
+    draws.forEach(([path,width,sigma,weight])=>{
+      const c=sheet(w,h),x=c.getContext('2d');
+      x.translate(-x0,-y0);path(x);x.lineWidth=width;x.strokeStyle='#000';x.stroke();
+      const data=x.getImageData(0,0,w,h).data,alpha=new Float32Array(w*h);
+      for(let i=0;i<alpha.length;i++)alpha[i]=data[i*4+3]/255;
+      const smooth=blur(alpha,w,h,sigma);
+      for(let i=0;i<alpha.length;i++)height[i]+=smooth[i]*weight;
     });
-    return [firstPage,combinedSupplement];
+    return light(height,w,h,1);
   }
 
-  /*
-   * Too many supplementary rows: use the requested three-page composition.
-   * Page 2 = ACHIEVEMENTS, Page 3 = CONTRIBUTIONS. The page count is rebuilt
-   * from scratch so every footer correctly reads PAGE n OF 3.
-   */
-  const firstPage=createTranscriptPage(payload,model,{
-    ...baseSettings,
-    includeSupplemental:false,
-    pageNumber:1,
-    totalPages:3
-  });
-  const achievementPage=createTranscriptSupplementPage(payload,model,{
-    supplementMode:'achievements',
-    pageNumber:2,
-    totalPages:3
-  });
-  const contributionPage=createTranscriptSupplementPage(payload,model,{
-    supplementMode:'contributions',
-    pageNumber:3,
-    totalPages:3
-  });
+  const star=(x,cx,cy,s)=>{
+    const k=s*.16;
+    x.beginPath();x.moveTo(cx,cy-s);
+    x.quadraticCurveTo(cx+k,cy-k,cx+s,cy);x.quadraticCurveTo(cx+k,cy+k,cx,cy+s);
+    x.quadraticCurveTo(cx-k,cy+k,cx-s,cy);x.quadraticCurveTo(cx-k,cy-k,cx,cy-s);x.fill();
+  };
+  function sky(x){
+    const r=dice(14),kept=[];
+    for(let n=0;n<2600;n++){
+      const px=76+r()*1480,py=88+r()*1720,d=Math.abs(px-MID);
+      const clear=py<TOP-8?py>62+602*d/728+16&&!(d<58&&py<190):py>690&&d>MID-LEFT+10&&d<734;
+      if(clear&&kept.every(([a,b])=>(px-a)**2+(py-b)**2>1156))kept.push([px,py]);
+    }
+    x.fillStyle=foilFill(x);
+    kept.forEach(([px,py],i)=>{
+      if(i%3){x.globalAlpha=.5+r()*.45;x.beginPath();x.arc(px,py,1.2+r()*1.8,0,7);x.fill()}
+      else{x.globalAlpha=.6+r()*.4;star(x,px,py,6.4+r()*6.4)}
+    });
+    x.globalAlpha=1;star(x,MID,138,34);
+    x.save();x.translate(MID,138);x.rotate(Math.PI/4);star(x,0,0,18);x.restore();
+  }
+  /* the portrait stamp; photo and wording are laid over it on the page */
+  function stamp(x){
+    const w=292,h=372,c=sheet(w,h),s=c.getContext('2d');
+    s.fillStyle='#fffdf8';s.fillRect(0,0,w,h);
+    const g=s.createLinearGradient(20,20,272,352);g.addColorStop(0,'#2b2224');g.addColorStop(1,'#0f0b0c');
+    s.fillStyle=g;s.fillRect(20,20,252,332);
+    s.save();s.beginPath();s.rect(20,20,252,332);s.clip();s.strokeStyle='rgba(227,189,128,.42)';s.lineWidth=1.1;
+    for(let i=0;i<24;i++){s.beginPath();s.ellipse(146,140,168,68,i*Math.PI/24,0,Math.PI*2);s.stroke()}
+    s.restore();
+    s.strokeStyle='#dcb678';s.lineWidth=2;s.strokeRect(26,26,240,320);
+    s.globalCompositeOperation='destination-out';
+    for(let i=0;i<=11;i++)[0,h].forEach(y=>{s.beginPath();s.arc(w*i/11,y,7.8,0,7);s.fill()});
+    for(let i=1;i<14;i++)[0,w].forEach(px=>{s.beginPath();s.arc(px,h*i/14,7.8,0,7);s.fill()});
+    x.save();x.shadowColor='rgba(60,30,20,.42)';x.shadowBlur=8;x.shadowOffsetY=3;x.drawImage(c,240,494);x.restore();
+    x.save();x.shadowColor='rgba(20,0,4,.6)';x.shadowBlur=6;x.shadowOffsetY=2;x.fillStyle=foilFill(x);x.beginPath();x.arc(386,642,112,0,7);x.fill();x.restore();
+  }
 
-  return [firstPage,achievementPage,contributionPage];
+  function draw(kind,seal){
+    const c=sheet(W,H),x=c.getContext('2d',{willReadFrequently:true});
+    if(!x)return'';
+    const image=x.createImageData(W,H),pixels=image.data;
+    paint(pixels);
+    [[LEFT,TOP,RIGHT-LEFT,110],[LEFT,300,80,2240],[RIGHT-80,300,80,2240]].forEach(([x0,y0,w,h])=>
+      press(pixels,strip(x0,y0,w,h,[[outer,14,1.7,.95],[inner,2.5,2.2,.5]]),x0,y0,w,h));
+    const place=SEALS[kind];
+    if(place&&seal){
+      const [cx,cy,n]=place,s=sheet(n,n),q=s.getContext('2d'),k=n/300;
+      q.drawImage(seal,0,0,n,n);
+      const data=q.getImageData(0,0,n,n).data,height=new Float32Array(n*n),flat=new Float32Array(n*n);
+      for(let i=0;i<n*n;i++){height[i]=data[i*4]/255*2.05*k;flat[i]=.045*(1-soft(128*k,144*k,Math.hypot(i%n-n/2,Math.floor(i/n)-n/2)))}
+      press(pixels,light(blur(height,n,n,.7),n,n,.70),cx-n/2,cy-n/2,n,n,flat);
+    }
+    x.putImageData(image,0,0);
+    sky(x);
+    /* gold line inside the raised border, ending behind the envelope */
+    x.save();x.beginPath();x.moveTo(LEFT,TOP);x.lineTo(RIGHT,TOP);x.lineTo(RIGHT,pocketTop(RIGHT-MID));x.lineTo(MID,2584);x.lineTo(LEFT,pocketTop(MID-LEFT));x.closePath();x.clip();
+    inner(x);x.lineWidth=2.6;x.strokeStyle=foilFill(x);x.stroke();x.restore();
+    if(kind==='letter')stamp(x);
+    return c.toDataURL('image/jpeg',.92);
+  }
+
+  function paper(kind){
+    if(!done.has(kind))done.set(kind,new Promise(resolve=>{
+      const seal=new Image();
+      seal.onload=()=>resolve(draw(kind,seal));seal.onerror=()=>resolve(draw(kind,null));
+      seal.src=LETTER_ART.seal;
+    }));
+    return done.get(kind);
+  }
+  function lay(page,kind){
+    const image=new Image();
+    image.className='dcPaper';image.alt='';
+    image.dataset.assetState='loading';image.dataset.keepSource='true';
+    const settle=state=>{image.dataset.assetState=state};
+    image.onload=()=>settle('loaded');image.onerror=()=>settle('failed');
+    paper(kind).then(source=>{if(source)image.src=source;else settle('failed')}).catch(()=>settle('failed'));
+    page.appendChild(image);
+  }
+  return{lay};
+})();
+
+const letterHouse=student=>decreeKnown(student.asrama&&student.asrama.name).toLocaleLowerCase('en-US').replace(/(^|\s)\p{L}/gu,letter=>letter.toLocaleUpperCase('en-US'));
+
+/* letterhead, student and signatures; `facts` are [label, html] pairs and
+   `brief` is the line under the name on further pages. A letter that is not
+   about one student brings its own `intro` and house `crests`. */
+function letterSheet(payload,{title,first,className,facts,brief,kind,crests,intro}){
+  const student=payload.student||{},assets=payload.assets||{};
+  const page=pdfPage('decreePage letterPage'+(className?' '+className:'')+(first?'':' is-next'));
+  page.dataset.photographic='true';
+  LetterPaper.lay(page,first?kind||'letter':'letterNext');
+  const urls=(list,one)=>uniqueImageUrls([...(Array.isArray(list)?list:[]),one]);
+  const body=transcriptElement('div','lrBody','',page);
+
+  const head=transcriptElement('div','lrHead','',body);
+  appendDocumentImage(transcriptElement('div','lrCrest','',head),urls(assets.headerLogoUrls,assets.headerLogo).concat(PROMOTION_LOGO_DATA_URL),'lrCrestImage','Mahoutokoro school logo','LOGO');
+  transcriptElement('div','lrTitle','<h1>'+title+'</h1><p>Mahoutokoro Institute of Spirit and Magic</p>',head);
+  if(crests){
+    const box=transcriptElement('div','lrCrest is-group','',head);
+    crests.forEach(list=>appendDocumentImage(transcriptElement('div','','',box),list,'lrCrestImage','House logo',''));
+  }else appendDocumentImage(transcriptElement('div','lrCrest','',head),urls(assets.dormLogoUrls,assets.dormLogo),'lrCrestImage','House logo','HOUSE');
+
+  const name=decreeKnown(student.namaLatin)||'–',kanji=decreeKnown(student.namaKanji);
+  const latin='<div class="lrLatin"><span>'+escapeHtml(name)+'</span></div>';
+  const brush=kanji?'<div class="lrKanji'+(kanji.length>8?' is-long':'')+'" lang="ja">'+escapeHtml(kanji)+'</div>':'';
+  if(intro)intro(body);
+  else if(first){
+    const who=transcriptElement('div','lrWho','',body);
+    const portrait=transcriptElement('div','lrStamp','',who);
+    appendDocumentImage(transcriptElement('div','lrPhoto','',portrait),urls(assets.photoUrls,assets.photo),'lrPhotoImage','Student photo','PHOTO UNAVAILABLE');
+    transcriptElement('div','lrStampText','<b lang="ja">魔法所</b><span>Mahoutokoro</span>',portrait);
+    transcriptElement('div','lrName',latin+brush+'<div class="lrFacts">'+facts.map(([label,value])=>'<div><em>'+label+'</em><span>'+value+'</span></div>').join('')+'</div>',who);
+  }else{
+    transcriptElement('div','lrBrief',latin+'<div class="lrBriefLine">'+brush+'<span>'+brief+'</span></div>',body);
+  }
+
+  const flow=transcriptElement('div','lrFlow','',body);
+  const space=transcriptElement('div','lrSpace','',body);
+  const signs=transcriptElement('div','lrSigns','',body);
+  const sign=(role,who,stamps)=>{
+    const block=transcriptElement('div','','',signs);
+    appendDocumentImage(transcriptElement('div','lrHanko','',block),stamps,'stamp lrHankoImage',role+' hanko','');
+    transcriptElement('p','','<em>'+role+'</em><strong>'+who+'</strong>',block);
+  };
+  sign('Headmaster','Ryoumen Shō',urls(assets.headmasterStampUrls,assets.headmasterStamp));
+  const issued=transcriptElement('div','lrIssued','<em>Issued</em><em>Page</em>',signs);
+  sign('Report administration','Student Affairs Office',urls(assets.studentAffairsStampUrls,assets.studentAffairsStamp));
+  transcriptElement('div','lrWax','<img src="'+LETTER_ART.wax+'" alt="Mahoutokoro wax seal" data-keep-source="true">',page);
+  return{page,body,flow,signs,latin:body.querySelector('.lrLatin'),
+    number:(page,pages)=>{issued.innerHTML='<em>Issued '+escapeHtml(payload.generatedDateLatin||'')+'</em><em>Page '+page+' of '+pages+'</em>'},
+    full:()=>space.offsetHeight<16||body.scrollHeight>body.clientHeight+1};
 }
 
-function transcriptPageKeepsHankoSafe(page){
-  if(!page||typeof document==='undefined'||!document.body)return true;
-
-  const mount=document.createElement('div');
-  mount.setAttribute('aria-hidden','true');
-  mount.style.cssText=[
-    'position:fixed',
-    'left:-20000px',
-    'top:0',
-    'width:816px',
-    'visibility:hidden',
-    'pointer-events:none',
-    'z-index:-2147483647'
-  ].join(';');
-
-  document.body.appendChild(mount);
-  mount.appendChild(page);
-
-  const pageRect=page.getBoundingClientRect();
-  const approval=page.querySelector('.transcriptApprovalZone');
-  const footer=page.querySelector('.pdfFooter');
-  const supplementBlocks=page.querySelectorAll('.transcriptAchievementsBlock');
-  const lastSupplement=supplementBlocks.length
-    ? supplementBlocks[supplementBlocks.length-1]
-    : null;
-
-  const approvalRect=approval?approval.getBoundingClientRect():null;
-  const footerRect=footer?footer.getBoundingClientRect():null;
-  const supplementRect=lastSupplement?lastSupplement.getBoundingClientRect():null;
-  const safeFooterTop=footerRect?footerRect.top-8:pageRect.bottom-44;
-  const safeApproval=Boolean(
-    approvalRect&&
-    approvalRect.bottom<=safeFooterTop&&
-    approvalRect.bottom<=pageRect.bottom-40
-  );
-  const safeGap=!supplementRect||!approvalRect||(approvalRect.top-supplementRect.bottom)>=12;
-  const safeOverflow=page.scrollHeight<=page.clientHeight+1;
-
-  mount.removeChild(page);
-  mount.remove();
-
-  return safeApproval&&safeGap&&safeOverflow;
+/* a long name first gets smaller, then takes a second line */
+function fitLetterName(box){
+  const text=box.firstElementChild,largest=parseFloat(getComputedStyle(box).fontSize);
+  for(let size=largest;size>=24&&text.offsetWidth>box.clientWidth;size-=.5)box.style.setProperty('font-size',size+'px','important');
+  if(text.offsetWidth>box.clientWidth)box.classList.add('is-wrapped');
 }
+
+function letterResults(record){
+  const stats=[
+    ['Average score',decreeKnown(record.averageNumberMark)],
+    ['Grade status',decreeSentence(record.gradeStatus)],
+    ['Ranking result',decreeSentence(record.rankingResult)],
+    ['Total GP',decreeKnown(record.totalGp).replace(/\s*GP$/i,'')],
+    ['Total FHP',decreeKnown(record.totalFhp).replace(/\s*FHP$/i,'')]
+  ].map(([label,value])=>'<div><strong class="'+(value.length>13?'is-longest':value.length>9?'is-long':'')+'">'+escapeHtml(value||'–').replace(/年生/g,'<span lang="ja">年生</span>')+'</strong><em>'+label+'</em></div>').join('');
+  const subjects='<table><thead><tr><th>Subject</th><th>Class 60%</th><th>Raw exam</th><th>Exam 40%</th><th>Score</th><th>Grade</th></tr></thead><tbody>'+
+    (record.subjects||[]).map(subject=>{
+      const mark=acfParseMark(subject.kanjiMark);
+      return'<tr><td>'+decreeValue(subject.name)+'</td><td>'+decreeValue(subject.nak)+'</td><td>'+decreeValue(subject.rawExam)+'</td><td>'+decreeValue(subject.shiken)+'</td>'+
+        '<td class="lrScore">'+decreeValue(subject.numberMark)+'</td>'+
+        '<td class="lrGrade"><div>'+(mark.kanji?(mark.letter?'<i>'+escapeHtml(mark.letter)+'</i>':'')+'<span lang="ja"'+(mark.kanji.length>1?' class="is-pair"':'')+'>'+escapeHtml(mark.kanji)+'</span>':'<i>'+decreeValue(mark.raw)+'</i>')+'</div></td></tr>';
+    }).join('')+'</tbody></table>';
+  return'<div class="lrStats">'+stats+'</div><div class="lrSubjects">'+subjects+'</div>';
+}
+
+function letterActivities(participation){
+  const wording={PARTICIPATED:'Participated',NOT_PARTICIPATED:'Not participated',NOT_ELIGIBLE:'Not eligible'};
+  return'<h2>Activities</h2>'+[['Quidditch','quidditch'],['Combat','combat'],['Quest','quest'],['Shiken','shiken']].map(([label,key])=>{
+    const code=participation&&participation[key]&&participation[key].code;
+    return'<div'+(code==='PARTICIPATED'?' class="is-in"':'')+'><span>'+label+'</span><em>'+(wording[code]||'–')+'</em></div>';
+  }).join('');
+}
+
+function letterTitle(item){
+  const title=decreeTitle(item.title),row=transcriptElement('div','lrAward'+(title.kanji?'':' is-plain'));
+  const subject='<em>'+escapeHtml(formatAchievementTitleCase(item.achievement||'-'))+'</em>';
+  row.innerHTML=title.kanji
+    ?'<div><b lang="ja" class="'+(title.kanji.length>9?'is-longest':title.kanji.length>7?'is-long':'')+'">'+escapeHtml(title.kanji)+'</b>'+subject+'</div><p>'+escapeHtml(title.reading)+'</p>'
+    :'<div><p>'+escapeHtml(title.reading)+'</p>'+subject+'</div>';
+  return row;
+}
+
+/* Lay the letter out at one closeness. With `split`, titles that do not fit
+   continue on further pages; remarks and signatures always close the letter. */
+function composeLetter(payload,record,host,level,split){
+  const titles=(Array.isArray(record.achievements)?record.achievements:[]).filter(item=>decreeKnown(item&&item.title)||decreeKnown(item&&item.achievement));
+  const remarks=decreeKnown(record.remarks),sheets=[],student=payload.student||{};
+  const term=decreeKnown((String(record.semesterTitle||'').match(/\d+\s*A\.\s*R\.?/i)||[record.semesterTitle||record.sheetName])[0]);
+  const year=gakuseiYear(decreeKnown(record.nenseiLabel)),yearHtml=/^[1-9]年生$/.test(year)?year.charAt(0)+'<span lang="ja">年生</span>':'';
+  const id=decreeValue(student.nomorId),house=escapeHtml(letterHouse(student));
+  const turn=()=>{
+    const sheet=letterSheet(payload,{
+      title:'Student Academic Record',first:!sheets.length,
+      facts:[['Gakusei ID',id],['House',house||'–'],['Year',yearHtml||'–'],['Semester',escapeHtml(term||'–')]],
+      brief:[id,house,yearHtml,escapeHtml(term||'')].filter(Boolean).join(', ')
+    });
+    sheet.page.dataset.fit=String(level);
+    host.appendChild(sheet.page);
+    fitLetterName(sheet.latin);
+    if(!sheets.length)sheet.flow.innerHTML=letterResults(record);
+    const deeds=transcriptElement('div','lrDeeds',sheets.length?'':'<div class="lrActivities">'+letterActivities(record.participation)+'</div>',sheet.flow);
+    sheet.list=transcriptElement('div','lrTitles','<h2>Titles awarded'+(sheets.length?', continued':'')+'</h2>',deeds);
+    sheet.count=0;
+    sheets.push(sheet);
+    return sheet;
+  };
+  const place=(sheet,index)=>{const row=letterTitle(titles[index]);sheet.list.appendChild(row);sheet.count++;return row};
+  const close=sheet=>remarks?transcriptElement('div','lrRemarks','<em>Remarks</em><p>'+escapeHtml(remarks)+(/[.!?]$/.test(remarks)||remarks.length<60?'':'.')+'</p>',sheet.flow):null;
+
+  let sheet=turn();
+  if(!titles.length)transcriptElement('p','lrNone','No title is recorded for this semester.',sheet.list);
+  if(!split){
+    titles.forEach((_,index)=>place(sheet,index));
+    close(sheet);
+  }else{
+    /* room for the "more titles" line is kept while filling */
+    const note=()=>transcriptElement('p','lrMore','0 more titles on page 2',sheet.list);
+    let index=0,more=note();
+    while(index<titles.length){
+      const row=place(sheet,index);sheet.list.appendChild(more);
+      if(sheet.full()&&(sheet.count>1||sheets.length===1)){
+        row.remove();sheet.count--;
+        sheet=turn();more=note();
+        continue;
+      }
+      index++;
+    }
+    more.remove();
+    let end=close(sheet);
+    if(sheet.full()&&sheet.count>1){
+      if(end)end.remove();
+      const rows=Array.from(sheet.list.querySelectorAll('.lrAward')).slice(sheet.count>3?-2:-1);
+      sheet.count-=rows.length;sheet=turn();
+      rows.forEach(row=>{sheet.list.appendChild(row);sheet.count++});
+      close(sheet);
+    }
+    let shown=0;
+    sheets.forEach((item,number)=>{
+      shown+=item.count;
+      const line=item.list.querySelector('.lrMore')||transcriptElement('p','lrMore','',item.list),rest=titles.length-shown;
+      if(rest<1){line.remove();return}
+      line.textContent=rest+(item.count?' more':'')+(rest===1?' title':' titles')+(number+2===sheets.length?' on page '+sheets.length:' on the following pages');
+      item.list.appendChild(line);
+    });
+  }
+  sheets.forEach((item,number)=>{
+    if(number<sheets.length-1)item.signs.classList.add('is-open');
+    item.number(number+1,sheets.length);
+  });
+  return{pages:sheets.map(item=>item.page),fits:!sheets[0].full(),first:sheets[0].count};
+}
+
+function createLetterPages(payload,record){
+  const host=transcriptElement('div','','',document.body);
+  host.setAttribute('aria-hidden','true');
+  host.style.cssText='position:fixed;left:-20000px;top:0;width:816px;visibility:hidden;pointer-events:none;z-index:-2147483647';
+  try{
+    let result=null;
+    for(let level=0;level<3;level++){
+      result=composeLetter(payload,record,host,level,false);
+      if(result.fits)break;
+    }
+    /* still too long for one page: comfortable spacing again, more pages */
+    for(let level=0;level<4&&!result.fits;level++){
+      const next=composeLetter(payload,record,host,level,true);
+      if(next.fits&&(next.first>1||level>1)||level===3)result=Object.assign(next,{fits:true});
+    }
+    result.pages.forEach(page=>page.remove());
+    return result.pages;
+  }finally{
+    host.remove();
+  }
+}
+
+/* =====================================================================
+   V186 — NENSEI PROMOTION RECAP AS A LETTER FROM THE SCHOOL
+   Every student of the semester, grouped by year: promoted first, then those
+   without a status, then retained. The list flows over as many pages as it
+   needs. The counts are the ones shown on the site.
+   ===================================================================== */
+const recapKind=row=>/PROMOTED/i.test(row.gradeStatus||'')?'promoted':/RETAINED/i.test(row.gradeStatus||'')?'retained':'open';
+const recapYear=row=>Number((String(row.nenseiLabel||'').match(/\d+/)||[0])[0]);
+
+function recapSheet(data,first){
+  const rows=data.rows||[],summary=data.summary||{},assets=data.assets||{};
+  const term=(String(data.semesterTitle||'').match(/\d+\s*A\.\s*R\.?/i)||[data.semesterTitle||'–'])[0];
+  const counts=[['Students','students',summary.total],['Promoted','promoted',summary.promoted],['Retained','retained',summary.retained]];
+  if(Number(summary.unspecified)>0)counts.push(['Unspecified','unspecified',summary.unspecified]);
+  const houses=['TSY','KSI','YMY'].map(code=>rows.find(row=>row.dormCode===code&&(row.crestUrls||[]).length)).filter(Boolean).map(row=>row.crestUrls);
+  const sheet=letterSheet({assets,generatedDateLatin:data.generatedDateLatin},{
+    title:'Nensei Promotion Recap',first,className:'recapLetter',kind:'recap',crests:houses,
+    intro:body=>transcriptElement('div','rcSummary'+(first?counts.length>3?' is-four':'':' is-brief'),
+      '<div class="rcTerm"><strong><span>'+escapeHtml(term)+'</span></strong>'+(first?'<em>Semester</em>':'')+'</div>'+
+      (first
+        ?counts.map(([label,,value])=>'<div><strong>'+Number(value||0)+'</strong><em>'+label+'</em></div>').join('')
+        :'<p>'+counts.map(([,word,value])=>Number(value||0)+' '+(word==='students'&&Number(value)===1?'student':word)).join(', ')+'</p>'),body)
+  });
+  sheet.flow.classList.add('rcFlow');
+  sheet.more=transcriptElement('p','lrMore','',sheet.body);
+  sheet.body.insertBefore(sheet.more,sheet.flow.nextSibling);
+  return sheet;
+}
+
+function recapRow(row,number){
+  const kind=recapKind(row),known=decreeKnown,line=transcriptElement('div','rcRow is-'+kind);
+  const house=known(row.asrama).toLocaleLowerCase('en-US').replace(/(^|\s)\p{L}/gu,letter=>letter.toLocaleUpperCase('en-US'));
+  const rank=decreeSentence(row.rankingResult),kanji=known(row.namaKanji),name=known(row.namaLatin)||'–';
+  transcriptElement('span','rcNumber',String(number),line);
+  const face=transcriptElement('span','rcFace','<b>'+escapeHtml(name.charAt(0))+'</b>',line);
+  if((row.photoUrls||[]).length)appendDocumentImage(face,row.photoUrls,'rcPhoto','Student photo','');
+  transcriptElement('p','rcName','<span>'+escapeHtml(name)+'</span>'+(kanji?' <b lang="ja">'+escapeHtml(kanji)+'</b>':'')+(known(row.remarks)?'<em>'+escapeHtml(known(row.remarks))+'</em>':''),line);
+  transcriptElement('span','rcId',decreeValue(row.nomorId),line);
+  const home=transcriptElement('span','rcHouse','',line);
+  if((row.crestUrls||[]).length)appendDocumentImage(home,row.crestUrls,'rcCrest','','');
+  transcriptElement('i','',escapeHtml(house||'–'),home);
+  const status=kind==='retained'?'Retained':kind==='open'?decreeSentence(row.gradeStatus)||'No status':'';
+  transcriptElement('span','rcResult',(status?'<strong>'+escapeHtml(status)+'</strong>':'')+(rank?(status?'<em>'+escapeHtml(rank)+'</em>':'<strong>'+escapeHtml(rank)+'</strong>'):''),line);
+  return line;
+}
+
+function composeRecap(data,host,close){
+  const order={promoted:0,open:1,retained:2},groups=new Map(),sheets=[];
+  (data.rows||[]).forEach(row=>{const year=recapYear(row);if(!groups.has(year))groups.set(year,[]);groups.get(year).push(row)});
+  const turn=()=>{
+    const sheet=recapSheet(data,!sheets.length);
+    if(close)sheet.page.classList.add('is-close');
+    sheet.count=0;
+    host.appendChild(sheet.page);
+    sheets.push(sheet);
+    return sheet;
+  };
+  let sheet=turn(),number=0;
+  if(!groups.size)transcriptElement('p','lrNone','No student record was found for this semester.',sheet.flow);
+  /* highest year first; students without a year close the list */
+  Array.from(groups.keys()).sort((a,b)=>b-a).forEach(year=>{
+    const rows=groups.get(year).slice().sort((a,b)=>order[recapKind(a)]-order[recapKind(b)]);
+    const tally=[['promoted','promoted'],['open','unspecified'],['retained','retained']]
+      .map(([kind,word])=>[rows.filter(row=>recapKind(row)===kind).length,word]).filter(([count])=>count).map(([count,word])=>count+' '+word).join(', ');
+    let index=0;
+    while(index<rows.length){
+      const block=transcriptElement('section','','<div class="rcYear"><h2>'+(year?year+'<span lang="ja">年生</span>':'Year not recorded')+(index?', continued':'')+'</h2><em>'+tally+'</em></div>',sheet.flow);
+      const start=index,fresh=sheet.flow.children.length===1;
+      while(index<rows.length){
+        const line=recapRow(rows[index],number+1);
+        block.appendChild(line);
+        if(sheet.full()&&!(fresh&&index===start)){line.remove();break}
+        index++;number++;sheet.count++;
+      }
+      if(index===rows.length)break;
+      /* a heading never stays behind with a single student */
+      if(!fresh&&index-start<2){block.remove();number-=index-start;sheet.count-=index-start;index=start}
+      sheet=turn();
+    }
+  });
+  let shown=0;
+  sheets.forEach((item,at)=>{
+    shown+=item.count;
+    item.number(at+1,sheets.length);
+    const rest=(data.rows||[]).length-shown;
+    if(rest>0)item.more.textContent=rest+' more '+(rest===1?'student':'students')+(at+2===sheets.length?' on page '+sheets.length:' on the following pages');
+  });
+  return sheets.map(item=>item.page);
+}
+
+function createPromotionPages(data){
+  const host=transcriptElement('div','','',document.body);
+  host.setAttribute('aria-hidden','true');
+  host.style.cssText='position:fixed;left:-20000px;top:0;width:816px;visibility:hidden;pointer-events:none;z-index:-2147483647';
+  try{
+    let pages=composeRecap(data,host,false);
+    /* closer rows only when they save a page of a short list */
+    if(pages.length===2||pages.length===3){
+      const closer=composeRecap(data,host,true);
+      if(closer.length<pages.length)pages=closer;
+    }
+    pages.forEach(page=>page.remove());
+    return pages;
+  }finally{
+    host.remove();
+  }
+}
+
+
 
 function transcriptNenseiNumber(record){
   const level=Number(record&&record.nensei);
@@ -9209,7 +10237,7 @@ function transcriptNenseiLabel(record){
   return `${transcriptNenseiNumber(record)} NENSEI`;
 }
 
-function buildTranscriptModel(records,contributions){
+function buildTranscriptModel(records,contributions,unrecordedAchievements){
   const safeRecords=(Array.isArray(records)?records:[])
     .filter(record=>record&&record.sourceAvailable!==false)
     .slice()
@@ -9286,10 +10314,22 @@ function buildTranscriptModel(records,contributions){
         achievement:achievement||'-',
         title:title||'-',
         nensei:nenseiLabel,
-        semester:String(item&&item.semester||semester).trim()||semester
+        semester:String(item&&item.semester||semester).trim()||semester,
+        order:Number(record&&record.semesterSortKey)||0
       });
     });
   });
+  /* V174 — earned in a semester without an Academic Record, in its own place */
+  (Array.isArray(unrecordedAchievements)?unrecordedAchievements:[]).forEach(item=>{
+    achievementRows.push({
+      achievement:String(item.achievement||'').trim()||'-',
+      title:String(item.title||'').trim()||'-',
+      nensei:String(item.nensei||'').trim()||'7 NENSEI',
+      semester:String(item.semester||'').trim()||'-',
+      order:Number(item.semesterNumber)||0
+    });
+  });
+  achievementRows.sort((a,b)=>a.order-b.order);
 
   const contributionRows=(Array.isArray(contributions)?contributions:[])
     .map(item=>({
@@ -9387,11 +10427,6 @@ function formatTranscriptMark(value){
   return fixed.replace(/\.00$/,'').replace(/(\.\d)0$/,'$1');
 }
 
-function transcriptValueHtml(value){
-  return value!==null&&value!==undefined&&String(value)!==''
-    ? escapeHtml(value)
-    : '&nbsp;';
-}
 
 
 /* =====================================================================
@@ -9401,273 +10436,13 @@ function transcriptValueHtml(value){
    shares so no column becomes implausibly narrow or wastes page width.
    Data, filtering, graduation logic and pagination decisions are untouched.
    ===================================================================== */
-function measureTranscriptColumnText(value,isHeader){
-  const text=String(value==null?'':value)
-    .normalize('NFKC')
-    .replace(/\s+/g,' ')
-    .trim();
-  if(!text)return isHeader?7:1;
-
-  let units=0;
-  Array.from(text).forEach(character=>{
-    if(/[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(character))units+=1.75;
-    else if(/[A-Z0-9]/.test(character))units+=1.05;
-    else if(/[a-z]/.test(character))units+=.92;
-    else if(/\s/.test(character))units+=.45;
-    else units+=.62;
-  });
-  return Math.min(isHeader?38:72,Math.max(isHeader?7:1,units*(isHeader?1.08:1)));
-}
-
-function fitTranscriptColumnShares(weights,minimums,maximums){
-  const count=Math.max(weights.length,minimums.length,maximums.length);
-  const base=Array.from({length:count},(_,index)=>Math.max(.01,Number(weights[index])||1));
-  const min=Array.from({length:count},(_,index)=>Math.max(0,Number(minimums[index])||0));
-  const max=Array.from({length:count},(_,index)=>Math.max(min[index],Number(maximums[index])||100));
-  const result=Array(count).fill(null);
-  const free=new Set(Array.from({length:count},(_,index)=>index));
-  let remaining=100;
-
-  for(let guard=0;guard<count*3&&free.size;guard++){
-    const baseSum=Array.from(free).reduce((sum,index)=>sum+base[index],0)||1;
-    let clamped=false;
-
-    for(const index of Array.from(free)){
-      const candidate=remaining*(base[index]/baseSum);
-      if(candidate<min[index]-1e-6){
-        result[index]=min[index];
-        remaining-=min[index];
-        free.delete(index);
-        clamped=true;
-      }else if(candidate>max[index]+1e-6){
-        result[index]=max[index];
-        remaining-=max[index];
-        free.delete(index);
-        clamped=true;
-      }
-    }
-
-    if(!clamped){
-      const sum=Array.from(free).reduce((total,index)=>total+base[index],0)||1;
-      Array.from(free).forEach(index=>{
-        result[index]=remaining*(base[index]/sum);
-      });
-      free.clear();
-    }
-  }
-
-  if(free.size){
-    const share=remaining/free.size;
-    Array.from(free).forEach(index=>{result[index]=share;});
-  }
-
-  const total=result.reduce((sum,value)=>sum+(Number(value)||0),0)||100;
-  return result.map(value=>(Number(value)||0)*100/total);
-}
-
-function applyTranscriptContentAwareColumns(table,options){
-  if(!table||!table.rows)return table;
-  const settings=options||{};
-  const rows=Array.from(table.rows);
-  let columnCount=0;
-
-  rows.forEach(row=>{
-    const count=Array.from(row.cells||[]).reduce((sum,cell)=>sum+Math.max(1,Number(cell.colSpan)||1),0);
-    columnCount=Math.max(columnCount,count);
-  });
-  if(!columnCount)return table;
-
-  const weights=Array(columnCount).fill(1);
-  rows.forEach(row=>{
-    let columnIndex=0;
-    Array.from(row.cells||[]).forEach(cell=>{
-      const span=Math.max(1,Number(cell.colSpan)||1);
-      if(span===1&&columnIndex<columnCount){
-        const measured=measureTranscriptColumnText(cell.textContent||'',cell.tagName==='TH');
-        weights[columnIndex]=Math.max(weights[columnIndex],measured);
-      }
-      columnIndex+=span;
-    });
-  });
-
-  const priorities=Array.isArray(settings.priorities)?settings.priorities:[];
-  const balancedWeights=weights.map((weight,index)=>
-    Math.pow(Math.max(1,weight),Number(settings.exponent)||.72)*Math.max(.1,Number(priorities[index])||1)
-  );
-  const minimums=Array.isArray(settings.minimums)?settings.minimums:Array(columnCount).fill(0);
-  const maximums=Array.isArray(settings.maximums)?settings.maximums:Array(columnCount).fill(100);
-  const shares=fitTranscriptColumnShares(balancedWeights,minimums,maximums);
-
-  const oldColgroup=table.querySelector(':scope > colgroup.transcriptContentAwareColumns');
-  if(oldColgroup)oldColgroup.remove();
-  const colgroup=document.createElement('colgroup');
-  colgroup.className='transcriptContentAwareColumns';
-  shares.forEach(share=>{
-    const col=document.createElement('col');
-    col.style.width=`${share.toFixed(3)}%`;
-    colgroup.appendChild(col);
-  });
-  table.insertBefore(colgroup,table.firstChild);
-  table.dataset.contentAwareColumns='true';
-  return table;
-}
 
 
-function createTranscriptSubjectTable(rows,tableNumber,targetRowCount){
-  const table=document.createElement('table');
-  table.className='transcriptMiniTable';
-  table.setAttribute('aria-label','Academic transcript subject table '+tableNumber);
-  table.innerHTML='<thead><tr><th>SUBJECT (科目)</th><th>SCORE (成績)</th></tr></thead>';
-
-  const tbody=document.createElement('tbody');
-  const safeRows=Array.isArray(rows)?rows:[];
-  const minimumRows=Math.max(1,Number(targetRowCount)||safeRows.length||1);
-
-  safeRows.forEach(row=>{
-    const tr=document.createElement('tr');
-    tr.innerHTML=
-      '<td class="transcriptMiniSubject">'+transcriptValueHtml(row.subjectLabel)+'</td>'+ 
-      '<td class="transcriptMiniScore">'+transcriptValueHtml(row.score)+'</td>';
-    tbody.appendChild(tr);
-  });
-
-  for(let index=safeRows.length;index<minimumRows;index++){
-    const emptyRow=document.createElement('tr');
-    emptyRow.className='transcriptMiniEmptyRow';
-    emptyRow.innerHTML='<td>&nbsp;</td><td>&nbsp;</td>';
-    tbody.appendChild(emptyRow);
-  }
-
-  table.appendChild(tbody);
-  applyTranscriptContentAwareColumns(table,{
-    minimums:[68,16],
-    maximums:[84,32],
-    priorities:[1.08,.72],
-    exponent:.74
-  });
-  return table;
-}
 
 
-function createTranscriptResultTable(title,rows,className,showColumnHeader=true){
-  const block=document.createElement('section');
-  block.className='transcriptResultBlock '+(className||'');
 
-  const heading=document.createElement('div');
-  heading.className='transcriptResultHeading';
-  heading.textContent=title;
-  block.appendChild(heading);
 
-  const table=document.createElement('table');
-  table.className='transcriptResultTable'+(showColumnHeader?'':' transcriptResultTableNoHeader');
-  if(showColumnHeader){
-    table.innerHTML='<thead><tr><th>TITLE</th><th>SCORE (成績)</th></tr></thead>';
-  }
-  const tbody=document.createElement('tbody');
-  (rows||[]).forEach(row=>{
-    const tr=document.createElement('tr');
-    tr.innerHTML=
-      '<td>'+transcriptValueHtml(row.title)+'</td>'+ 
-      '<td class="transcriptResultMark">'+transcriptValueHtml(row.mark)+'</td>';
-    tbody.appendChild(tr);
-  });
-  table.appendChild(tbody);
-  applyTranscriptContentAwareColumns(table,{
-    minimums:[60,18],
-    maximums:[82,40],
-    priorities:[1.05,.78],
-    exponent:.74
-  });
-  block.appendChild(table);
-  return block;
-}
 
-function createAcademicDocumentIdentity(student,photoUrls,dormLogoUrls,options){
-  const settings=options||{};
-  const identity=document.createElement('div');
-  identity.className='pdfIdentity academicDocumentIdentity academicDocumentIdentityV16';
-
-  const portraitColumn=document.createElement('div');
-  portraitColumn.className='academicIdentityPortraitColumn';
-
-  const photoFrame=document.createElement('div');
-  photoFrame.className='academicIdentityPhotoFrame';
-
-  const photoWrap=document.createElement('div');
-  photoWrap.className='pdfPhoto academicIdentityPhoto';
-  appendDocumentImage(
-    photoWrap,
-    photoUrls,
-    'pdfPhotoImage academicIdentityPhotoImage',
-    'Student photo',
-    'PHOTO UNAVAILABLE'
-  );
-  photoFrame.appendChild(photoWrap);
-  portraitColumn.appendChild(photoFrame);
-  identity.appendChild(portraitColumn);
-
-  const details=document.createElement('div');
-  details.className='pdfIdentityDetails academicIdentityMain';
-
-  const identityEyebrow=document.createElement('div');
-  identityEyebrow.className='academicIdentityEyebrow';
-  identityEyebrow.textContent='STUDENT PROFILE';
-  details.appendChild(identityEyebrow);
-
-  const nameWrap=document.createElement('div');
-  nameWrap.className='academicIdentityNameWrap';
-  nameWrap.innerHTML=
-    '<div class="pdfName academicIdentityName">'+escapeHtml(student.namaLatin||'-')+'</div>'+ 
-    '<div class="pdfKanji academicIdentityKanji jp">'+escapeHtml(student.namaKanji||'-')+'</div>';
-  details.appendChild(nameWrap);
-
-  const showGraduationDates=Boolean(
-    settings.showGraduationDates&&student&&student.isGraduated
-  );
-  const idBlock=document.createElement('div');
-  idBlock.className='academicIdentityIdPlate'+(showGraduationDates?' academicIdentityIdPlateGraduated':'');
-  idBlock.innerHTML=showGraduationDates
-    ? '<div class="academicIdentityIdPrimary">'+
-        '<div class="academicIdentityIdPlateLabel">GAKUSEI IDENTIFICATION NUMBER</div>'+
-        '<div class="academicIdentityIdPlateValue">'+escapeHtml(student.nomorId||'-')+'</div>'+
-      '</div>'+
-      '<div class="academicIdentityIdMilestones">'+
-        '<div class="academicIdentityIdMilestone"><span>ENROLLMENT DATE</span><strong>'+escapeHtml(String(student.enrollmentDate||'').trim()||'—')+'</strong></div>'+
-        '<div class="academicIdentityIdMilestone"><span>GRADUATION DATE</span><strong>'+escapeHtml(String(student.graduationDate||'').trim()||'—')+'</strong></div>'+
-      '</div>'
-    : '<div class="academicIdentityIdPlateLabel">GAKUSEI IDENTIFICATION NUMBER</div>'+
-      '<div class="academicIdentityIdPlateValue">'+escapeHtml(student.nomorId||'-')+'</div>';
-  details.appendChild(idBlock);
-
-  identity.appendChild(details);
-
-  const houseBlock=document.createElement('div');
-  houseBlock.className='academicIdentityHousePanel';
-
-  const houseLogo=document.createElement('div');
-  houseLogo.className='academicIdentityHouseCrest';
-  appendDocumentImage(
-    houseLogo,
-    dormLogoUrls,
-    'pdfHouseLogoImage academicIdentityHouseCrestImage',
-    (student.asrama&&student.asrama.name?student.asrama.name:'House')+' logo',
-    'HOUSE'
-  );
-  houseBlock.appendChild(houseLogo);
-
-  const houseLabel=document.createElement('div');
-  houseLabel.className='academicIdentityHouseLabel';
-  houseLabel.textContent='HOUSE';
-  houseBlock.appendChild(houseLabel);
-
-  const houseName=document.createElement('div');
-  houseName.className='academicIdentityHouseNameV16';
-  houseName.textContent=student.asrama&&student.asrama.name||'-';
-  houseBlock.appendChild(houseName);
-
-  identity.appendChild(houseBlock);
-  return identity;
-}
 
 
 function appendAcademicPageWatermark(page,logoUrls){
@@ -9707,568 +10482,11 @@ function appendAcademicPageWatermark(page,logoUrls){
   return watermark;
 }
 
-function createTranscriptAchievementsTable(rows){
-  const achievements=Array.isArray(rows)?rows:[];
-  const block=document.createElement('section');
-  block.className='transcriptAchievementsBlock';
 
-  const heading=document.createElement('div');
-  heading.className='transcriptAchievementsHeading';
-  heading.textContent='ACHIEVEMENTS';
-  block.appendChild(heading);
 
-  const table=document.createElement('table');
-  table.className='transcriptAchievementsTable';
-  table.innerHTML=
-    '<thead><tr>'+ 
-      '<th>ACHIEVEMENT</th>'+ 
-      '<th>TITLE</th>'+ 
-      '<th>NENSEI</th>'+ 
-      '<th>SEMESTER</th>'+ 
-    '</tr></thead>';
 
-  const tbody=document.createElement('tbody');
-  if(!achievements.length){
-    const tr=document.createElement('tr');
-    tr.className='transcriptAchievementsEmptyRow';
-    tr.innerHTML='<td colspan="4">No achievement recorded.</td>';
-    tbody.appendChild(tr);
-  }else{
-    achievements.forEach(item=>{
-      const tr=document.createElement('tr');
-      tr.innerHTML=
-        '<td>'+escapeHtml(formatAchievementTitleCase(item&&item.achievement||'-'))+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.title||'-')+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.nensei||'7 NENSEI')+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.semester||'-')+'</td>';
-      tbody.appendChild(tr);
-    });
-  }
-  table.appendChild(tbody);
-  applyTranscriptContentAwareColumns(table,{
-    minimums:[20,27,13,14],
-    maximums:[35,46,21,24],
-    priorities:[1.00,1.12,.74,.82],
-    exponent:.70
-  });
-  block.appendChild(table);
-  return block;
-}
 
-function createTranscriptContributionsTable(rows){
-  const contributions=Array.isArray(rows)?rows:[];
-  const block=document.createElement('section');
-  block.className='transcriptAchievementsBlock';
 
-  const heading=document.createElement('div');
-  heading.className='transcriptAchievementsHeading';
-  heading.textContent='CONTRIBUTIONS';
-  block.appendChild(heading);
-
-  const table=document.createElement('table');
-  table.className='transcriptAchievementsTable transcriptContributionsTable';
-  table.innerHTML=
-    '<thead><tr>'+ 
-      '<th>OFFICE/EVENT</th>'+ 
-      '<th>CONTRIBUTION</th>'+ 
-      '<th>NENSEI</th>'+ 
-      '<th>SEMESTER</th>'+ 
-    '</tr></thead>';
-
-  const tbody=document.createElement('tbody');
-  if(!contributions.length){
-    const tr=document.createElement('tr');
-    tr.className='transcriptAchievementsEmptyRow';
-    tr.innerHTML='<td colspan="4">No contribution recorded.</td>';
-    tbody.appendChild(tr);
-  }else{
-    contributions.forEach(item=>{
-      const tr=document.createElement('tr');
-      tr.innerHTML=
-        '<td>'+escapeHtml(item&&item.officeEvent||'-')+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.contribution||'-')+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.nensei||'7 NENSEI')+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.semester||'-')+'</td>';
-      tbody.appendChild(tr);
-    });
-  }
-  table.appendChild(tbody);
-  applyTranscriptContentAwareColumns(table,{
-    minimums:[22,22,15,16],
-    maximums:[39,39,25,28],
-    priorities:[1.06,1.06,.78,.84],
-    exponent:.70
-  });
-  block.appendChild(table);
-  return block;
-}
-
-function createTranscriptPage(payload,model,options){
-  const student=payload.student||{};
-  const assets=payload.assets||{};
-  const settings=options||{};
-  const includeSupplemental=settings.includeSupplemental!==false;
-  const totalRows=Math.max(0,Number(settings.totalRows)||0);
-  const page=pdfPage('reportPage transcriptPage compactTranscriptPage singlePageTranscript');
-  const achievementCount=Array.isArray(model&&model.achievementRows)?model.achievementRows.length:0;
-  const showContributions=Boolean(student&&student.isGraduated);
-  const contributionCount=showContributions&&Array.isArray(model&&model.contributionRows)?model.contributionRows.length:0;
-  const supplementalCount=achievementCount+contributionCount;
-
-  /*
-   * Preserve the project's original transcript-density trigger: achievement
-   * rows must never cause the recorded subject score area to use a smaller
-   * font. Achievement growth is handled by spacing/padding only.
-   */
-  if(totalRows>28)page.classList.add('transcriptDense');
-  if(totalRows>40)page.classList.add('transcriptVeryDense');
-  if(supplementalCount>4)page.classList.add('transcriptAchievementsDense');
-  if(supplementalCount>10)page.classList.add('transcriptAchievementsVeryDense');
-
-  const headerLogoUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.headerLogoUrls)?assets.headerLogoUrls:[]),
-    assets.headerLogo,
-    PROMOTION_LOGO_DATA_URL
-  ]);
-  const photoUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.photoUrls)?assets.photoUrls:[]),
-    assets.photo
-  ]);
-  const dormLogoUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.dormLogoUrls)?assets.dormLogoUrls:[]),
-    assets.dormLogo
-  ]);
-  const headmasterStampUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.headmasterStampUrls)?assets.headmasterStampUrls:[]),
-    assets.headmasterStamp
-  ]);
-  const studentAffairsStampUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.studentAffairsStampUrls)?assets.studentAffairsStampUrls:[]),
-    assets.studentAffairsStamp
-  ]);
-
-  appendAcademicPageWatermark(page,headerLogoUrls);
-
-  const head=document.createElement('div');
-  head.className='reportHeader transcriptHeader';
-
-  const logoWrap=document.createElement('div');
-  logoWrap.className='reportLogoWrap';
-  appendDocumentImage(logoWrap,headerLogoUrls,'reportLogo','Mahoutokoro school logo','LOGO');
-  head.appendChild(logoWrap);
-
-  const titleWrap=document.createElement('div');
-  titleWrap.innerHTML=
-    '<div class="reportInstitution"><span class="reportInstitutionJp jp">魔 法 所</span> - MAHOUTOKORO INSTITUTE OF SPIRIT AND MAGIC.</div>'+ 
-    '<div class="reportTitle">ACADEMIC TRANSCRIPT</div>'+ 
-    '<div class="reportSub">A complete record of the Gakusei’s academic journey and school life.</div>';
-  head.appendChild(titleWrap);
-
-  const term=document.createElement('div');
-  term.className='termBadge transcriptSummaryBadge';
-  term.innerHTML='<div class="termMain transcriptSummaryBadgeJp jp">学業概要及び補足記録</div><div class="termSub transcriptSummaryBadgeEn">ACADEMIC SUMMARY AND SUPPLEMENTARY RECORDS</div>';
-  head.appendChild(term);
-  page.appendChild(head);
-
-  /* Transcript identity is exactly the same component used by the report. */
-  page.appendChild(createAcademicDocumentIdentity(student,photoUrls,dormLogoUrls,{showGraduationDates:true}));
-
-  page.appendChild(pdfSection('Recorded Subject Results'));
-
-  const twoGrid=document.createElement('div');
-  twoGrid.className='transcriptTwoTableGrid';
-  const tables=Array.isArray(settings.tables)?settings.tables:[];
-  const targetRows=Math.max(1,Number(settings.rowsPerTable)||0);
-  for(let index=0;index<2;index++){
-    twoGrid.appendChild(createTranscriptSubjectTable(tables[index]||[],index+1,targetRows));
-  }
-  page.appendChild(twoGrid);
-
-  const resultGrid=document.createElement('div');
-  resultGrid.className='transcriptBottomGrid';
-
-  const devotedBlock=createTranscriptResultTable(
-    'DEVOTED STUDENT',
-    [{title:model.devotedStudentTitle,mark:formatTranscriptMark(model.devotedStudentMark)}],
-    'devotedStudentBlock',
-    true
-  );
-
-  const note=document.createElement('div');
-  note.className='transcriptFormulaNote';
-  note.innerHTML='<strong class="transcriptFormulaLabel">Notes:</strong><span class="transcriptFormulaText">Final Score = (Study Result + Devoted Student Score) ÷ 2.</span>';
-  devotedBlock.appendChild(note);
-  resultGrid.appendChild(devotedBlock);
-
-  resultGrid.appendChild(createTranscriptResultTable(
-    'FINAL RESULT',
-    [
-      {title:'Study Result',mark:formatTranscriptMark(model.studyResult)},
-      {title:'Devoted Student',mark:formatTranscriptMark(model.devotedStudentMark)},
-      {title:'Final Score',mark:formatTranscriptMark(model.finalScore)}
-    ],
-    'finalResultBlock',
-    false
-  ));
-  page.appendChild(resultGrid);
-
-  if(includeSupplemental){
-    /* ACHIEVEMENTS follows the completed result area when there is safe room. */
-    page.appendChild(createTranscriptAchievementsTable(model.achievementRows||[]));
-
-    /* CONTRIBUTIONS is an alumni-only transcript section. */
-    if(showContributions){
-      page.appendChild(createTranscriptContributionsTable(model.contributionRows||[]));
-    }
-  }
-
-  /*
-   * Flexible protected space belongs to the Hanko/signature zone itself.
-   * It expands when the transcript is short and contracts only to a safe
-   * minimum as the achievements table grows, so the separator line never
-   * appears glued to the table above it.
-   */
-  const approvalSpacer=document.createElement('div');
-  approvalSpacer.className='transcriptApprovalSpacer';
-  approvalSpacer.setAttribute('aria-hidden','true');
-  page.appendChild(approvalSpacer);
-
-  const approval=document.createElement('div');
-  approval.className='approvalBlock signatures transcriptSignatures compactTranscriptSignatures transcriptApprovalZone';
-  approval.appendChild(signature('Mahoutokoro Headmaster',headmasterStampUrls,'Ryoumen Shō'));
-  approval.appendChild(signature('MJP Report Administration',studentAffairsStampUrls,'Student Affairs Office'));
-  page.appendChild(approval);
-
-  const footer=document.createElement('div');
-  footer.className='pdfFooter';
-  const pageNumber=Math.max(1,Number(settings.pageNumber)||1);
-  const totalPages=Math.max(pageNumber,Number(settings.totalPages)||1);
-  const pageLabel=totalPages>1?' • PAGE '+pageNumber+' OF '+totalPages:'';
-  footer.innerHTML='<div class="pdfDate">MAHOUTOKORO • '+escapeHtml(payload.generatedDateLatin||'')+' • ACADEMIC TRANSCRIPT'+pageLabel+'</div>';
-  page.appendChild(footer);
-
-  return page;
-}
-
-function createTranscriptSupplementPage(payload,model,options){
-  const student=payload.student||{};
-  const assets=payload.assets||{};
-  const settings=options||{};
-  const mode=String(settings.supplementMode||'both').toLowerCase();
-  const showContributions=Boolean(student&&student.isGraduated);
-  const includeAchievements=mode!=='contributions';
-  const includeContributions=showContributions&&mode!=='achievements';
-  const achievementCount=includeAchievements&&Array.isArray(model&&model.achievementRows)
-    ?model.achievementRows.length
-    :0;
-  const contributionCount=includeContributions&&Array.isArray(model&&model.contributionRows)
-    ?model.contributionRows.length
-    :0;
-  const supplementalCount=achievementCount+contributionCount;
-
-  const pageClasses=[
-    'reportPage',
-    'transcriptPage',
-    'compactTranscriptPage',
-    'singlePageTranscript',
-    'transcriptSupplementPage'
-  ];
-  if(mode==='achievements')pageClasses.push('transcriptAchievementsOnlyPage','transcriptSplitSectionPage');
-  if(mode==='contributions')pageClasses.push('transcriptContributionsOnlyPage','transcriptSplitSectionPage');
-  if(mode==='both')pageClasses.push('transcriptCombinedSupplementPage');
-
-  const page=pdfPage(pageClasses.join(' '));
-
-  if(supplementalCount>10)page.classList.add('transcriptAchievementsDense');
-  if(supplementalCount>18)page.classList.add('transcriptAchievementsVeryDense');
-
-  const headerLogoUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.headerLogoUrls)?assets.headerLogoUrls:[]),
-    assets.headerLogo,
-    PROMOTION_LOGO_DATA_URL
-  ]);
-  const photoUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.photoUrls)?assets.photoUrls:[]),
-    assets.photo
-  ]);
-  const dormLogoUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.dormLogoUrls)?assets.dormLogoUrls:[]),
-    assets.dormLogo
-  ]);
-  const headmasterStampUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.headmasterStampUrls)?assets.headmasterStampUrls:[]),
-    assets.headmasterStamp
-  ]);
-  const studentAffairsStampUrls=uniqueImageUrls([
-    ...(Array.isArray(assets.studentAffairsStampUrls)?assets.studentAffairsStampUrls:[]),
-    assets.studentAffairsStamp
-  ]);
-
-  appendAcademicPageWatermark(page,headerLogoUrls);
-
-  const head=document.createElement('div');
-  head.className='reportHeader transcriptHeader';
-
-  const logoWrap=document.createElement('div');
-  logoWrap.className='reportLogoWrap';
-  appendDocumentImage(logoWrap,headerLogoUrls,'reportLogo','Mahoutokoro school logo','LOGO');
-  head.appendChild(logoWrap);
-
-  const titleWrap=document.createElement('div');
-  titleWrap.innerHTML=
-    '<div class="reportInstitution"><span class="reportInstitutionJp jp">魔 法 所</span> - MAHOUTOKORO INSTITUTE OF SPIRIT AND MAGIC.</div>'+ 
-    '<div class="reportTitle">ACADEMIC TRANSCRIPT</div>'+ 
-    '<div class="reportSub">A complete record of the Gakusei’s academic journey and school life.</div>';
-  head.appendChild(titleWrap);
-
-  const term=document.createElement('div');
-  term.className='termBadge transcriptSummaryBadge';
-  term.innerHTML='<div class="termMain transcriptSummaryBadgeJp jp">学業概要及び補足記録</div><div class="termSub transcriptSummaryBadgeEn">ACADEMIC SUMMARY AND SUPPLEMENTARY RECORDS</div>';
-  head.appendChild(term);
-  page.appendChild(head);
-
-  /* Continuation pages use the exact same transcript identity block. */
-  page.appendChild(createAcademicDocumentIdentity(student,photoUrls,dormLogoUrls,{showGraduationDates:true}));
-
-  if(includeAchievements){
-    page.appendChild(createTranscriptAchievementsTable(model.achievementRows||[]));
-  }
-
-  /* Hard rule: Contributions exist only on GRADUATED transcripts. */
-  if(includeContributions){
-    page.appendChild(createTranscriptContributionsTable(model.contributionRows||[]));
-  }
-
-  /* Every transcript continuation page keeps the official Hanko/signature area. */
-  const approvalSpacer=document.createElement('div');
-  approvalSpacer.className='transcriptApprovalSpacer';
-  approvalSpacer.setAttribute('aria-hidden','true');
-  page.appendChild(approvalSpacer);
-
-  const approval=document.createElement('div');
-  approval.className='approvalBlock signatures transcriptSignatures compactTranscriptSignatures transcriptApprovalZone';
-  approval.appendChild(signature('Mahoutokoro Headmaster',headmasterStampUrls,'Ryoumen Shō'));
-  approval.appendChild(signature('MJP Report Administration',studentAffairsStampUrls,'Student Affairs Office'));
-  page.appendChild(approval);
-
-  const footer=document.createElement('div');
-  footer.className='pdfFooter';
-  const pageNumber=Math.max(1,Number(settings.pageNumber)||2);
-  const totalPages=Math.max(pageNumber,Number(settings.totalPages)||2);
-  footer.innerHTML='<div class="pdfDate">MAHOUTOKORO • '+escapeHtml(payload.generatedDateLatin||'')+' • ACADEMIC TRANSCRIPT • PAGE '+pageNumber+' OF '+totalPages+'</div>';
-  page.appendChild(footer);
-
-  return page;
-}
-
-function createPdfSemesterAchievements(record){
-  const achievements=Array.isArray(record&&record.achievements)?record.achievements:[];
-  const table=document.createElement('table');
-  table.className='pdfSemesterAchievementsTable';
-  table.innerHTML=
-    '<thead><tr><th>Achievement</th><th>Title</th></tr></thead>';
-
-  const tbody=document.createElement('tbody');
-  if(!achievements.length){
-    const tr=document.createElement('tr');
-    tr.className='pdfSemesterAchievementsEmpty';
-    tr.innerHTML='<td colspan="2">No achievement recorded for this semester.</td>';
-    tbody.appendChild(tr);
-  }else{
-    achievements.forEach(item=>{
-      const tr=document.createElement('tr');
-      tr.innerHTML=
-        '<td>'+escapeHtml(formatAchievementTitleCase(item&&item.achievement||'-'))+'</td>'+ 
-        '<td>'+escapeHtml(item&&item.title||'-')+'</td>';
-      tbody.appendChild(tr);
-    });
-  }
-  table.appendChild(tbody);
-  return table;
-}
-
-function createAcademicRecordPage(payload,record,options){
-      const s=payload.student||{};
-      const a=payload.assets||{};
-      const settings=options||{};
-      const isTranscript=settings.documentType==='transcript';
-      const page=pdfPage('reportPage '+(isTranscript?'transcriptRecordPage':'academicRecordPage'));
-
-      const title=isTranscript
-        ? 'ACADEMIC TRANSCRIPT'
-        : 'STUDENT ACADEMIC RECORD';
-
-      const subtitle=isTranscript
-        ? 'Complete Transcript Summary'
-        : 'Semester Result';
-
-      const headerLogoUrls=uniqueImageUrls([
-        ...(Array.isArray(a.headerLogoUrls)?a.headerLogoUrls:[]),
-        a.headerLogo,
-        PROMOTION_LOGO_DATA_URL
-      ]);
-      const photoUrls=uniqueImageUrls([
-        ...(Array.isArray(a.photoUrls)?a.photoUrls:[]),
-        a.photo
-      ]);
-      const dormLogoUrls=uniqueImageUrls([
-        ...(Array.isArray(a.dormLogoUrls)?a.dormLogoUrls:[]),
-        a.dormLogo
-      ]);
-      const headmasterStampUrls=uniqueImageUrls([
-        ...(Array.isArray(a.headmasterStampUrls)?a.headmasterStampUrls:[]),
-        a.headmasterStamp
-      ]);
-      const studentAffairsStampUrls=uniqueImageUrls([
-        ...(Array.isArray(a.studentAffairsStampUrls)?a.studentAffairsStampUrls:[]),
-        a.studentAffairsStamp
-      ]);
-
-      appendAcademicPageWatermark(page,headerLogoUrls);
-
-      const head=document.createElement('div');
-      head.className='reportHeader';
-
-      const logoWrap=document.createElement('div');
-      logoWrap.className='reportLogoWrap';
-      appendDocumentImage(
-        logoWrap,
-        headerLogoUrls,
-        'reportLogo',
-        'Mahoutokoro school logo',
-        'LOGO'
-      );
-      head.appendChild(logoWrap);
-
-      const titleWrap=document.createElement('div');
-      titleWrap.innerHTML=
-        '<div class="reportInstitution"><span class="reportInstitutionJp jp">魔 法 所</span> - MAHOUTOKORO INSTITUTE OF SPIRIT AND MAGIC.</div>'+ 
-        '<div class="reportTitle">'+escapeHtml(title)+'</div>'+ 
-        '<div class="reportSub">'+escapeHtml(subtitle)+'</div>';
-      head.appendChild(titleWrap);
-
-      const term=document.createElement('div');
-      term.className='termBadge';
-      term.innerHTML=
-        '<div class="termMain">'+escapeHtml(record.semesterTitle||'-')+'</div>'+ 
-        '<div class="termSub">'+escapeHtml(record.nenseiLabel||'-')+'</div>';
-      head.appendChild(term);
-      page.appendChild(head);
-
-      page.appendChild(createAcademicDocumentIdentity(s,photoUrls,dormLogoUrls));
-
-      const scoreSummary=document.createElement('div');
-      scoreSummary.className='pdfScoreSummary';
-      scoreSummary.innerHTML=
-        pdfScoreCard('Total GP',record.totalGp,'GP')+
-        pdfScoreCard('Total FHP',record.totalFhp,'FHP')+
-        pdfScoreCard('Average Score',record.averageNumberMark,'');
-      page.appendChild(scoreSummary);
-
-      page.appendChild(pdfSection('Activity Participation'));
-
-      const participation=record.participation||{};
-      const parts=document.createElement('div');
-      parts.className='pdfPartGrid';
-
-      [
-        ['Quidditch',participation.quidditch],
-        ['Combat',participation.combat],
-        ['Quest',participation.quest],
-        ['Shiken',participation.shiken]
-      ].forEach(item=>{
-        const state=item[1]||{code:'NO_SOURCE',label:'NO SOURCE DATA'};
-        parts.innerHTML+=
-          '<div class="pdfPart">'+
-            '<div class="pdfPartName">'+item[0]+'</div>'+ 
-            '<div class="pdfPartState '+
-              (state.code==='PARTICIPATED'
-                ? 'promoted'
-                : state.code==='NOT_ELIGIBLE'
-                  ? ''
-                  : 'retained')+
-            '">'+escapeHtml(state.label||'-')+'</div>'+ 
-          '</div>';
-      });
-      page.appendChild(parts);
-
-      page.appendChild(pdfSection('Complete Subject Results'));
-
-      const table=document.createElement('table');
-      table.className='scoreTable';
-      table.innerHTML=
-        '<thead><tr>'+ 
-          '<th>SUBJECT (科目)</th>'+ 
-          '<th>CLASS<br>(60%)</th>'+ 
-          '<th>RAW EXAM<br>SCORE</th>'+ 
-          '<th>EXAM SCORE<br>(40%)</th>'+ 
-          '<th>SCORE IN<br>NUMBER</th>'+ 
-          '<th>SCORE IN<br>KANJI</th>'+ 
-        '</tr></thead>';
-
-      const tbody=document.createElement('tbody');
-      (record.subjects||[]).forEach(subject=>{
-        const tr=document.createElement('tr');
-        tr.innerHTML=
-          '<td class="scoreSubject">'+escapeHtml(subject.name||'-')+'</td>'+ 
-          '<td>'+escapeHtml(subject.nak||'-')+'</td>'+ 
-          '<td>'+escapeHtml(subject.rawExam||'-')+'</td>'+ 
-          '<td>'+escapeHtml(subject.shiken||'-')+'</td>'+ 
-          '<td class="scoreNumber">'+escapeHtml(subject.numberMark||'-')+'</td>'+ 
-          '<td class="scoreKanji">'+escapeHtml(subject.kanjiMark||'-')+'</td>';
-        tbody.appendChild(tr);
-      });
-      table.appendChild(tbody);
-      page.appendChild(table);
-
-      page.appendChild(pdfSection('Semester Outcome'));
-
-      const outcomes=document.createElement('div');
-      outcomes.className='pdfOutcome';
-      outcomes.innerHTML=
-        pdfOutcome('Grade Status',record.gradeStatus,gradeClass(record.gradeStatus))+
-        pdfOutcome('Ranking Result',record.rankingResult,rankClass(record.rankingResult))+
-        pdfOutcome('Average Score',record.averageNumberMark,'');
-      page.appendChild(outcomes);
-
-      const remarks=document.createElement('div');
-      remarks.className='pdfRemarks';
-      remarks.innerHTML=
-        '<div class="pdfRemarksLabel">Remarks / Examination Eligibility</div>'+ 
-        '<div class="pdfRemarksText">'+escapeHtml(record.remarks||'-')+'</div>';
-      page.appendChild(remarks);
-
-      /* Semester Achievements is positioned after Remarks and before Hanko. */
-      page.appendChild(pdfSection('Semester Achievements'));
-      page.appendChild(createPdfSemesterAchievements(record));
-
-      const approval=document.createElement('div');
-      approval.className='approvalBlock signatures';
-      approval.appendChild(signature(
-        'Mahoutokoro Headmaster',
-        headmasterStampUrls,
-        'Ryoumen Shō'
-      ));
-      approval.appendChild(signature(
-        'MJP Report Administration',
-        studentAffairsStampUrls,
-        'Student Affairs Office'
-      ));
-      page.appendChild(approval);
-
-      const footer=document.createElement('div');
-      footer.className='pdfFooter';
-      footer.innerHTML=
-        '<div class="pdfDate">'+
-          'MAHOUTOKORO • '+escapeHtml(payload.generatedDateLatin||'')+
-          (isTranscript
-            ? ' • TRANSCRIPT PAGE '+settings.pageNumber+' / '+settings.totalPages
-            : '')+
-        '</div>';
-      page.appendChild(footer);
-
-      return page;
-    }
 
     function appendDocumentImage(container,urls,className,alt,fallbackText){
       const candidates=uniqueImageUrls(urls);
@@ -10546,6 +10764,7 @@ function makeTransparentStampDataUrl(image){
     function captureImageAsDataUrl(image){
       try{
         if(!image||!image.complete||!image.naturalWidth||!image.naturalHeight)return '';
+        if(image.dataset.keepSource&&/^data:/.test(image.src))return image.src;
         const maxDimension=2200;
         const ratio=Math.min(1,maxDimension/Math.max(image.naturalWidth,image.naturalHeight));
         const width=Math.max(1,Math.round(image.naturalWidth*ratio));
@@ -10650,6 +10869,10 @@ function makeTransparentStampDataUrl(image){
     }
 
     async function getDocumentSnapshotFontCss(pageElement){
+      if(pageElement.classList.contains('decreePage')){
+        const css=await withTimeout(decreeFontCss(pageElement),12000,'');
+        if(css)return{css,timedOut:false};
+      }
       if(
         currentDocumentReview &&
         typeof currentDocumentReview.fontEmbedCSS==='string' &&
@@ -10866,8 +11089,9 @@ async function downloadReviewedDocumentAsPdf(){
           const canvas=await createExactDocumentCapture(pages[index],captureScale);
           showPdf('Embedding PDF page '+(index+1)+' of '+pages.length+'...');
 
-          const imageData=canvas.toDataURL('image/png');
-          pdf.addImage(imageData,'PNG',0,0,pdfWidth,pdfHeight,undefined,'FAST');
+          const photographic=Boolean(pages[index].dataset.photographic);
+          const imageData=photographic?canvas.toDataURL('image/jpeg',.93):canvas.toDataURL('image/png');
+          pdf.addImage(imageData,photographic?'JPEG':'PNG',0,0,pdfWidth,pdfHeight,undefined,'FAST');
           addInvisiblePreviewTextLayer(pdf,pages[index],pdfWidth,pdfHeight);
 
           canvas.width=1;
@@ -11414,321 +11638,7 @@ async function downloadReviewedDocumentAsPdf(){
       pdf.text(footer,pageWidth/2,pageHeight-17,{align:'center'});
     }
 
-    async function buildSelectablePromotionPdf(pdf,data){
-      const rows=Array.isArray(data&&data.rows)?data.rows:[];
-      const groups=[
-        {
-          title:'PROMOTED STUDENTS',
-          color:[47,138,95],
-          rows:rows.filter(row=>normalizePromotionStatus(row.gradeStatus).includes('PROMOTED'))
-        },
-        {
-          title:'RETAINED STUDENTS',
-          color:[180,35,52],
-          rows:rows.filter(row=>normalizePromotionStatus(row.gradeStatus).includes('RETAINED'))
-        }
-      ];
 
-      if(typeof pdf.autoTable!=='function'){
-        throw new Error('jsPDF AutoTable plugin is unavailable.');
-      }
-
-      let firstGroup=true;
-      for(const group of groups){
-        if(!firstGroup)pdf.addPage('a4','portrait');
-        firstGroup=false;
-
-        if(!group.rows.length){
-          drawPromotionVectorHeader(pdf,data,group);
-          pdf.setFont('helvetica','bold');
-          pdf.setFontSize(10);
-          pdf.setTextColor(112,91,72);
-          pdf.text('No students were recorded in this status.',pdf.internal.pageSize.getWidth()/2,190,{align:'center'});
-          continue;
-        }
-
-        pdf.autoTable({
-          startY:147,
-          margin:{top:147,left:28,right:28,bottom:38},
-          showHead:'everyPage',
-          head:[['NO.','GAKUSEI ID','STUDENT','HOUSE','NENSEI','RANKING','REMARKS']],
-          body:group.rows.map((row,index)=>[
-            String(index+1),
-            pdfAscii(row.nomorId||'-'),
-            pdfAscii(row.namaLatin||'-'),
-            pdfAscii(row.asrama||'-'),
-            pdfAscii(row.nenseiLabel||'-'),
-            pdfAscii(row.rankingResult||'-'),
-            pdfAscii(row.remarks||'-')
-          ]),
-          theme:'grid',
-          styles:{
-            font:'helvetica',
-            fontSize:6.8,
-            cellPadding:4,
-            lineColor:[201,168,119],
-            lineWidth:.4,
-            fillColor:[255,250,242],
-            textColor:[42,33,26],
-            valign:'middle',
-            overflow:'linebreak'
-          },
-          headStyles:{
-            fillColor:[37,30,25],
-            textColor:[255,241,218],
-            fontStyle:'bold',
-            fontSize:6.3,
-            halign:'center'
-          },
-          columnStyles:{
-            0:{cellWidth:25,halign:'center'},
-            1:{cellWidth:70,halign:'center'},
-            2:{cellWidth:105},
-            3:{cellWidth:55,halign:'center'},
-            4:{cellWidth:55,halign:'center'},
-            5:{cellWidth:62,halign:'center'},
-            6:{cellWidth:167}
-          },
-          willDrawPage:()=>drawPromotionVectorHeader(pdf,data,group)
-        });
-      }
-
-      const totalPages=pdf.getNumberOfPages();
-      for(let pageNumber=1;pageNumber<=totalPages;pageNumber++){
-        pdf.setPage(pageNumber);
-        const pageWidth=pdf.internal.pageSize.getWidth();
-        const pageHeight=pdf.internal.pageSize.getHeight();
-        pdf.setDrawColor(217,185,138);
-        pdf.line(36,pageHeight-29,pageWidth-36,pageHeight-29);
-        pdf.setFont('helvetica','normal');
-        pdf.setFontSize(6.5);
-        pdf.setTextColor(109,89,72);
-        pdf.text(
-          'MAHOUTOKORO - '+pdfAscii(data.generatedAt||'')+' - PAGE '+pageNumber+' / '+totalPages,
-          pageWidth/2,
-          pageHeight-17,
-          {align:'center'}
-        );
-      }
-    }
-
-    function drawPromotionVectorHeader(pdf,data,group){
-      const pageWidth=pdf.internal.pageSize.getWidth();
-      pdf.setFillColor(142,17,24);
-      pdf.rect(0,0,pageWidth,8,'F');
-      drawPdfImageOrPlaceholder(pdf,PROMOTION_LOGO_DATA_URL,34,20,54,54,'LOGO');
-
-      const jpHeader=canvasTextData('進級結果一覧',{
-        fontSize:24,
-        fontWeight:800,
-        color:'#8e1118',
-        padding:4
-      });
-      if(jpHeader)addImageContained(pdf,jpHeader,99,20,83,15,'left');
-
-      pdf.setFont('helvetica','bold');
-      pdf.setFontSize(18);
-      pdf.setTextColor(37,30,25);
-      pdf.text('NENSEI PROMOTION RECAP',99,54);
-      pdf.setFont('helvetica','normal');
-      pdf.setFontSize(7.5);
-      pdf.setTextColor(128,108,89);
-      pdf.text('Mahoutokoro Official Grade Advancement Record',99,68);
-      pdf.setDrawColor(217,185,138);
-      pdf.setLineWidth(1.1);
-      pdf.line(34,82,pageWidth-34,82);
-
-      pdf.setFillColor(37,30,25);
-      pdf.roundedRect(34,94,pageWidth-68,34,6,6,'F');
-      pdf.setFillColor(...group.color);
-      pdf.rect(34,94,7,34,'F');
-      pdf.setFont('helvetica','bold');
-      pdf.setFontSize(11);
-      pdf.setTextColor(255,246,232);
-      pdf.text(group.title,49,109);
-      pdf.setFontSize(6.8);
-      pdf.text(
-        'SEMESTER '+pdfAscii(data.semesterTitle||'-')+' - '+group.rows.length+' STUDENT'+(group.rows.length===1?'':'S'),
-        49,
-        121
-      );
-
-      pdf.setFont('helvetica','normal');
-      pdf.setFontSize(6.8);
-      pdf.setTextColor(95,77,62);
-      const summary=data.summary||{};
-      pdf.text(
-        'TOTAL '+Number(summary.total||0)+' - PROMOTED '+Number(summary.promoted||0)+' - RETAINED '+Number(summary.retained||0)+' - UNSPECIFIED '+Number(summary.unspecified||0),
-        34,
-        140
-      );
-    }
-
-    async function buildSelectableNenseiPdf(pdf,data){
-      const groups=Array.isArray(data&&data.groups)?data.groups:[];
-      if(typeof pdf.autoTable!=='function'){
-        throw new Error('jsPDF AutoTable plugin is unavailable.');
-      }
-
-      const effectiveGroups=groups.length?groups:[{title:'NENSEI RECAP',rows:[]}];
-      let firstGroup=true;
-
-      for(const group of effectiveGroups){
-        if(!firstGroup)pdf.addPage('a4','portrait');
-        firstGroup=false;
-
-        const rows=Array.isArray(group.rows)?group.rows:[];
-        const kanjiImages=rows.map(row=>canvasTextData(row.namaKanji||'-',{
-          fontSize:22,
-          fontWeight:700,
-          color:'#2a211a',
-          padding:4
-        }));
-
-        if(!rows.length){
-          drawNenseiVectorHeader(pdf,data,group);
-          pdf.setFont('helvetica','bold');
-          pdf.setFontSize(10);
-          pdf.setTextColor(112,91,72);
-          pdf.text('No students were recorded in this Nensei group.',pdf.internal.pageSize.getWidth()/2,190,{align:'center'});
-          continue;
-        }
-
-        pdf.autoTable({
-          startY:147,
-          margin:{top:147,left:28,right:28,bottom:38},
-          showHead:'everyPage',
-          head:[['NO.','GAKUSEI ID','LATIN NAME','KANJI NAME','X USERNAME','HOUSE','STATUS']],
-          body:rows.map((row,index)=>[
-            String(index+1),
-            pdfAscii(row.nomorId||'-'),
-            pdfAscii(row.namaLatin||'-'),
-            '',
-            pdfAscii(row.usernameX||'-'),
-            pdfAscii(row.asrama||'-'),
-            pdfAscii(row.statusLabel||'-')
-          ]),
-          theme:'grid',
-          styles:{
-            font:'helvetica',
-            fontSize:6.7,
-            cellPadding:4,
-            lineColor:[201,168,119],
-            lineWidth:.4,
-            fillColor:[255,250,242],
-            textColor:[42,33,26],
-            valign:'middle',
-            overflow:'linebreak',
-            minCellHeight:27
-          },
-          headStyles:{
-            fillColor:[37,30,25],
-            textColor:[255,241,218],
-            fontStyle:'bold',
-            fontSize:6.1,
-            halign:'center'
-          },
-          columnStyles:{
-            0:{cellWidth:25,halign:'center'},
-            1:{cellWidth:75,halign:'center'},
-            2:{cellWidth:115},
-            3:{cellWidth:80},
-            4:{cellWidth:90},
-            5:{cellWidth:70,halign:'center'},
-            6:{cellWidth:84,halign:'center',fontStyle:'bold'}
-          },
-          didParseCell:cellData=>{
-            if(cellData.section==='body'&&cellData.column.index===6){
-              const status=String(cellData.cell.raw||'').toUpperCase();
-              cellData.cell.styles.textColor=status.includes('ON LEAVE')
-                ? [180,35,52]
-                : [24,121,78];
-            }
-          },
-          didDrawCell:cellData=>{
-            if(cellData.section==='body'&&cellData.column.index===3){
-              const image=kanjiImages[cellData.row.index];
-              if(image){
-                const maxW=Math.max(12,cellData.cell.width-8);
-                const maxH=Math.max(10,cellData.cell.height-8);
-                addImageContained(pdf,image,cellData.cell.x+4,cellData.cell.y+4,maxW,maxH,'left');
-              }
-            }
-          },
-          willDrawPage:()=>drawNenseiVectorHeader(pdf,data,group)
-        });
-      }
-
-      const totalPages=pdf.getNumberOfPages();
-      for(let pageNumber=1;pageNumber<=totalPages;pageNumber++){
-        pdf.setPage(pageNumber);
-        const pageWidth=pdf.internal.pageSize.getWidth();
-        const pageHeight=pdf.internal.pageSize.getHeight();
-        pdf.setDrawColor(217,185,138);
-        pdf.line(36,pageHeight-29,pageWidth-36,pageHeight-29);
-        pdf.setFont('helvetica','normal');
-        pdf.setFontSize(6.5);
-        pdf.setTextColor(109,89,72);
-        pdf.text(
-          'MAHOUTOKORO - '+pdfAscii(data.generatedAt||'')+' - PAGE '+pageNumber+' / '+totalPages,
-          pageWidth/2,
-          pageHeight-17,
-          {align:'center'}
-        );
-      }
-    }
-
-    function drawNenseiVectorHeader(pdf,data,group){
-      const pageWidth=pdf.internal.pageSize.getWidth();
-      pdf.setFillColor(142,17,24);
-      pdf.rect(0,0,pageWidth,8,'F');
-      drawPdfImageOrPlaceholder(pdf,PROMOTION_LOGO_DATA_URL,34,20,54,54,'LOGO');
-
-      const jpHeader=canvasTextData('学年別在籍者一覧',{
-        fontSize:24,
-        fontWeight:800,
-        color:'#8e1118',
-        padding:4
-      });
-      if(jpHeader)addImageContained(pdf,jpHeader,99,20,105,15,'left');
-
-      pdf.setFont('helvetica','bold');
-      pdf.setFontSize(18);
-      pdf.setTextColor(37,30,25);
-      pdf.text('NENSEI RECAP',99,54);
-      pdf.setFont('helvetica','normal');
-      pdf.setFontSize(7.5);
-      pdf.setTextColor(128,108,89);
-      pdf.text('Current Student Classification by Nensei and House',99,68);
-      pdf.setDrawColor(217,185,138);
-      pdf.setLineWidth(1.1);
-      pdf.line(34,82,pageWidth-34,82);
-
-      pdf.setFillColor(37,30,25);
-      pdf.roundedRect(34,94,pageWidth-68,34,6,6,'F');
-      pdf.setFillColor(214,173,114);
-      pdf.rect(34,94,7,34,'F');
-      pdf.setFont('helvetica','bold');
-      pdf.setFontSize(11);
-      pdf.setTextColor(255,246,232);
-      pdf.text(pdfAscii(group.title||'-'),49,109);
-      pdf.setFontSize(6.8);
-      pdf.text(
-        'SOURCE '+pdfAscii(data.sourceTitle||'PENDATAAN GAKUSEI')+' - '+Number(group.rows&&group.rows.length||0)+' STUDENT'+(Number(group.rows&&group.rows.length||0)===1?'':'S'),
-        49,
-        121
-      );
-
-      const summary=data.summary||{};
-      pdf.setFont('helvetica','normal');
-      pdf.setFontSize(6.8);
-      pdf.setTextColor(95,77,62);
-      pdf.text(
-        'TOTAL '+Number(summary.total||0)+' - ACTIVE '+Number(summary.active||0)+' - ON LEAVE '+Number(summary.onLeave||0)+' - DETECTED '+Number(summary.detected||0),
-        34,
-        140
-      );
-    }
 
     function drawPdfSectionBar(pdf,label,y,x,width){
       pdf.setFillColor(142,17,24);
@@ -11827,6 +11737,9 @@ async function downloadReviewedDocumentAsPdf(){
           requests.push(document.fonts.load(weight+' 24px "Noto Sans JP"','魔法所 六島緋星 秀 良'));
         });
         await Promise.all(requests);
+        const review=$('documentReviewPages');
+        const scrolls=review?Array.from(review.querySelectorAll('.decreePage')):[];
+        if(scrolls.length)await loadDecreeFonts(scrolls.map(page=>page.textContent).join(' '));
         await document.fonts.ready;
       }catch(error){
         console.warn('Document webfonts could not be fully preloaded.',error);
@@ -12273,7 +12186,7 @@ async function downloadReviewedDocumentAsPdf(){
  */
 function corsSafeImageUrl(url){
   const value=String(url||'');
-  if(!value||/^data:|^blob:/i.test(value))return value;
+  if(!value||/^data:|^blob:|^https:\/\/([\w-]+\.github\.io|raw\.githubusercontent\.com)\//i.test(value))return value;
   try{
     const stripped=value.replace(/^https?:\/\//i,'');
     return 'https://images.weserv.nl/?url='+encodeURIComponent(stripped)+'&default='+encodeURIComponent(value);
@@ -12283,95 +12196,1554 @@ function corsSafeImageUrl(url){
 }
 
 /* =========================================================
+   V189 — SITE TEXT, OWN PHOTOS
+   - SiteText: titles, descriptions and requirements an administrator can
+     change. Only what was changed is stored (tab SITE TEXT); everything else
+     keeps the wording below. Desktop and phone wording are kept apart; the
+     administrator chooses which one to edit.
+   - PhotoStudio: a signed-in student chooses their own photo. It is placed on
+     top of the original from PENDATAAN GAKUSEI, which is never touched, so
+     removing it simply shows the original again (tab FOTO SISWA).
+   Both need the addition to the Apps Script. Until its two tabs exist, the
+   photo button stays away and all wording is the original.
+   ========================================================= */
+const SiteBackend=(()=>{
+  async function send(params,timeout){
+    const controller=typeof AbortController!=='undefined'?new AbortController():null;
+    const timer=controller?setTimeout(()=>controller.abort(),timeout||30000):null;
+    try{
+      const body=new URLSearchParams();
+      Object.keys(params).forEach(key=>body.set(key,String(params[key]==null?'':params[key])));
+      const response=await fetch(SOA_PORTAL_CONFIG.API_URL,{method:'POST',body,redirect:'follow',cache:'no-store',credentials:'omit',signal:controller?controller.signal:undefined});
+      if(!response.ok)throw new Error('The server is not answering ('+response.status+').');
+      let result=null;
+      try{result=JSON.parse(await response.text())}catch(error){throw new Error('The server sent an unreadable answer.')}
+      if(!result||result.success!==true)throw new Error(result&&result.message||'The server did not accept this.');
+      return result;
+    }catch(error){
+      if(error&&error.name==='AbortError')throw new Error('The server took too long to answer.');
+      if(error instanceof TypeError)throw new Error('The server cannot be reached. Check your connection.');
+      throw error;
+    }finally{if(timer)clearTimeout(timer)}
+  }
+  return{
+    guest:(action,params,timeout)=>send(Object.assign({action},params),timeout),
+    student:(action,params,timeout)=>send(Object.assign({action,token:StudentPortalAuth.token()},params),timeout),
+    admin:(action,params)=>send(Object.assign({action,password:AcademicPublicationControl.getAdminPasswordForBackend()},params))
+  };
+})();
+
+const SiteText=(()=>{
+  const STORE='mahoutokoro-site-text-v1',HOLD_MS=180000;
+  /* [key, label, kind, original, where, place]
+     where: 'desktop', 'phone' or '' for both.
+     place: these are found on the page by their original wording inside that
+     part of it (see "swap" below); the others are asked for with get().
+     {words} in an original are filled in by the site: "See {semester} Point Log".
+     store: the row of SITE TEXT when it is not the key of the group itself. */
+  const D='desktop',M='phone',MENU='#generalMenuPanel',ACC='#apAccountBody',PROMO='#promotionModal',DATA='#studentProfilePanel,.rightColumn',ACAD='#academicCardPanel',FACT='#apPages dt',JOUR='#asJourney',LOGIN='#studentLoginModal',SHEET='#apPages .apSheet',PHOTO='.phStudio',HEADS=' .gradRowHead',PICK='[data-choose]',COPY='.cpOptions',LIFE='#resultSection,#asJourney';
+  const GROUPS=[
+    {key:'home',name:'Home',about:'Everything on the home page',fields:[
+      ['small','Small line above the site title','line',"魔法所's",'','.eyebrow,.apGate'],
+      ['title1','Site title, first word','line','GAKUSEI',D,'.mainTitle'],
+      ['title2','Site title, second word','line','DATABASE',D,'.mainTitle'],
+      ['siteTitle','Site title','line','Gakusei Database',M,'.apGate'],
+      ['searchDesk','Words inside the search box','line','Type your Gakusei ID number',D,'#idInput'],
+      ['searchGo','Search button','line','SEARCH DATA',D,'#searchButton'],
+      ['searchPhone','Words inside the search box','line','Name or Gakusei ID',M,'.apGate,#apSearchInput'],
+      ['note','Line under the search box','text','データは、学校システムに登録されている識別番号に基づいて表示されます。',D],
+      ['round1','First round button','line','Promotion',M,'.apMenu'],
+      ['round2','Second round button','line','Graduated',M,'.apMenu'],
+      ['round3','Third round button, logged out','line','Login',M,'.apMenu'],
+      ['round4','Third round button, logged in','line','Account',M,'.apMenu'],
+      ['topTitle','Ranking heading','line','Top of the semester',M],
+      ['topLink','Link beside the ranking heading','line','Full ranking',M,'#apHomeBody'],
+      ['allTitle','Student list heading','line','See all Gakusei',M],
+      ['rosterSmall','Small line above the student list','line','CURRENT STUDENT REGISTER',D,'#gakuseiRoster'],
+      ['rosterTitle','Student list title','line','ALL GAKUSEI',D],
+      ['rosterText','Student list description','text','Every current student of Mahoutokoro. Choose a house to open its list.',D]]},
+    {key:'menu',store:'home',name:'General Menu',about:'The menu in the top right corner',fields:[
+      ['menuHome','Home button','line','HOME',D,'#homeButton'],
+      ['menuButton','Menu button','line','GENERAL',D,'#generalMenuButton'],
+      ['menuPromo','Promotion Recap','line','NENSEI PROMOTION RECAP',D,MENU],
+      ['menuPromoText','Promotion Recap, second line','line','Published-semester promotion and retention results',D,MENU],
+      ['menuGrad','Graduated Gakusei','line','GRADUATED GAKUSEI',D,MENU],
+      ['menuGradText','Graduated Gakusei, second line','line','Alumni register grouped by graduation cohort',D,MENU],
+      ['menuLogin','Student login','line','LOGIN AS GAKUSEI',D,MENU],
+      ['menuLoginText','Student login, second line','line','Authenticate your ID to access eligible SOA requests',D,MENU],
+      ['menuSession','Student login, when logged in','line','GAKUSEI SESSION',D,MENU],
+      ['menuAdmin','Admin login','line','LOGIN AS ADMIN',D,MENU],
+      ['menuAdminText','Admin login, second line','line','For administrators and the developer',D,MENU],
+      ['menuOut','Log out','line','LOG OUT',D,MENU]]},
+    {key:'search',store:'home',name:'Search',about:'The search page',fields:[
+      ['sAll','All tab','line','All',M,'#apIndexChips'],
+      ['sAlumni','Alumni tab and heading','line','Alumni',M,'#apIndexChips,#apIndexList'],
+      ['sRecent','Recent heading','line','Recently opened',M,'#apIndexList'],
+      ['sStudents','Students heading','line','Students',M,'#apIndexList']]},
+    {key:'list',store:'home',name:'Student List',about:'The list of every student and its copy options',fields:[
+      ['lAll','All students','line','All Gakusei','','#gakuseiRoster .rstName,#gakuseiRoster .rstTabs,.apRoster .apBar,.apRoster .apChips'],
+      ['lSelect','Select button','line','Select','',PICK],
+      ['lDone','Button while selecting','line','Done','',PICK],
+      ['lClear','Clear button','line','Clear','',PICK],
+      ['lOptions','Copy window: title','line','Copy options',M,'.cpSheet h2'],
+      ['lWhat','Copy: first heading','line','What to copy','',COPY],
+      ['lHint','Copy: hint','text','Tick more than one to put them on one line, in the order you tick them.','',COPY],
+      ['lUser','Copy: username','line','Username','',COPY],
+      ['lName','Copy: name','line','Name','',COPY],
+      ['lId','Copy: ID','line','Gakusei ID','',COPY],
+      ['lKanji','Copy: kanji switch','line','Include kanji','',COPY],
+      ['lLayout','Copy: layout heading','line','Layout','',COPY],
+      ['lDown','Copy: first layout','line','One per line','',COPY],
+      ['lSide','Copy: second layout','line','Side by side','',COPY],
+      ['lBetween','Copy: heading between the parts','line','Between them','',COPY],
+      ['lPreview','Copy: preview heading','line','Preview','',COPY]]},
+    {key:'ranking',name:'GP Ranking',about:'Titles and explanation of the ranking',fields:[
+      ['small','Small line above the title','line','CURRENT SEMESTER LIVE STANDINGS',D,'#gpRankingSection'],
+      ['title','Title','line','STUDENT GP RANKING',D],
+      ['phoneTitle','Title','line','GP Ranking',M,'[data-ap-screen="ranking"] .apBar'],
+      ['text','Explanation','text','This ranking is determined entirely by accumulated GP and does not necessarily determine the final Best Student of the Semester result.'],
+      ['score','Words above the points','line','TOTAL GP',D,'#gpRankingContent'],
+      ['live','Time of the last update','line','Live update: {time} • {count} students',D,'#gpRankingUpdated'],
+      ['phoneAll','All tab','line','All',M,'#apRankChips'],
+      ['phoneSearch','Search button at the bottom','line','Search name or Gakusei ID',M,'.apDock']]},
+    {key:'profile',store:'ranking',name:'Student Data',about:'Profile and point log of a student',fields:[
+      ['pId','Gakusei ID','line','Gakusei ID Number',D,DATA],
+      ['pUser','X username','line','X Username',D,DATA],
+      ['pGrade','Grade','line','Current Grade',D,DATA],
+      ['pBirth','Date of birth','line','Date of Birth',D,DATA],
+      ['pMoney','Balance','line','Finance Balance',D,DATA],
+      ['pJobs','Occupations','line','Side Occupations',D,DATA],
+      ['pCard','ID card heading','line','Gakusei ID Card / Nametag',D,DATA],
+      ['pCardOpen','ID card button','line','OPEN ID CARD / NAMETAG',D,DATA],
+      ['pLog','Point log heading','line','Student Point Log',D,DATA],
+      ['pLogText','Point log description','text','Only point logs from the current semester are displayed.',D,DATA],
+      ['pGp','GP total','line','Total GP',D,DATA],
+      ['pRp','RP total','line','Total RP',D,DATA],
+      ['pFhp','FHP total','line','Total FHP',D,DATA],
+      ['pActivity','Point log, second heading','line','Current Semester Activity',D,DATA],
+      ['qTranscript','Transcript link','line','See Transcript',M,'#asTranscript'],
+      ['qMoney','Balance tile','line','Balance',M,'#asTiles'],
+      ['qCard','ID card tile','line','ID Card',M,'#asTiles'],
+      ['qCard2','ID card tile, second line','line','Nametag',M,'#asTiles'],
+      ['qProfile','Profile tile','line','Profile',M,'#asTiles'],
+      ['qProfile2','Profile tile, second line','line','Detail',M,'#asTiles'],
+      ['qDetail','Profile page title','line','Profile Detail',M,'#apPages .apBar'],
+      ['qName','Profile page: name','line','Name',M,FACT],
+      ['qKanji','Profile page: kanji','line','Kanji',M,FACT],
+      ['qId','Profile page: ID','line','Gakusei ID',M,FACT],
+      ['qHouse','Profile page: house','line','House',M,FACT],
+      ['qGrade','Profile page: grade','line','Current grade',M,FACT],
+      ['qStatus','Profile page: status','line','Status',M,FACT],
+      ['qRank','Profile page: rank','line','Current rank',M,FACT],
+      ['qBirth','Profile page: date of birth','line','Date of birth',M,FACT],
+      ['qUser','Profile page: X username','line','X username',M,FACT],
+      ['qJobs','Profile page: occupations','line','Side Occupations',M,'#apPages .apHead'],
+      ['qCardTitle','ID card page title','line','ID Card / Nametag',M,'#apPages .apBar'],
+      ['qCardOpen','ID card page button','line','Open ID card / nametag',M,'#apPages'],
+      ['qLog','Point log page: title','line','{semester} Point Log',M,'.asPointPage .apBar'],
+      ['qGp','Point log page: GP total','line','Total GP',M,'.asPointPage'],
+      ['qRp','Point log page: RP total','line','Total RP',M,'.asPointPage'],
+      ['qFhp','Point log page: FHP total','line','Total FHP',M,'.asPointPage'],
+      ['qAll','Point log page: All tab','line','All',M,'.asPointPage .apChips'],
+      ['qHonours','Achievements page: title','line','{semester} Achievements',M,'.asHonourPage .apBar']]},
+    {key:'academic',store:'promotion',name:'Academic Records',about:'The semesters on a student page',fields:[
+      ['aTitle','Heading','line','Academic Records',D,ACAD],
+      ['aText','Description','text','From the first recorded semester through the latest semester.',D,ACAD],
+      ['aCount','Number of semesters','line','{count} RECORDED',D,'#academicCount'],
+      ['aTranscript','Transcript button','line','VIEW ACADEMIC TRANSCRIPT',D,ACAD],
+      ['aStatus','Grade status','line','Grade Status',D,ACAD],
+      ['aRank','Ranking result','line','Ranking Result',D,ACAD],
+      ['aDetail','Detail button','line','VIEW DETAIL',D,ACAD],
+      ['aActivity','Activities','line','Activity Participation',D,ACAD],
+      ['aYes','Activity: took part','line','PARTICIPATED',D,ACAD],
+      ['aNo','Activity: did not take part','line','NOT PARTICIPATED',D,ACAD],
+      ['aNever','Activity: not eligible','line','NOT ELIGIBLE',D,ACAD],
+      ['aSubjects','Subjects heading','line','Subject Results',D,ACAD],
+      ['aNumber','Number column','line','Score in Number',D,ACAD],
+      ['aKanji','Kanji column','line','Score in Kanji',D,ACAD],
+      ['aHonours','Achievements heading','line','Semester Achievements',D,ACAD],
+      ['aNoHonours','No achievements','text','No achievement recorded for this semester.',D,ACAD],
+      ['bNow','Mark of the current semester','line','Current semester',M,JOUR],
+      ['bWaiting','No results yet','text','No published results for this semester yet.',M,JOUR],
+      ['bLog','Point log button','line','See {semester} Point Log',M,JOUR],
+      ['bNever','Activity: not eligible','line','Not eligible',M,JOUR],
+      ['bDetail','Detail button beside Apply SOA','line','View Detail',M,JOUR],
+      ['bDetail2','Detail button','line','View {semester} Detail',M,JOUR],
+      ['bHonours','Achievements button','line','See Achievements',M,JOUR]]},
+    {key:'soa',name:'SOA',about:'Where students apply for SOA',preview:true,fields:[
+      ['text','Description','text',''],
+      ['rules','Requirements','list',[]],
+      ['retained','Message for a retained semester','text','Pada semester ini, Gakusei berstatus RETAINED, jadi tidak ada opsi SOA.'],
+      ['column','Heading of the SOA column','line','SOA',D,ACAD],
+      ['apply','Apply button','line','APPLY SOA',D,ACAD],
+      ['cancel','Cancel button','line','CANCEL APPLY',D,ACAD],
+      ['open','Button on the semester','line','Apply SOA',M,JOUR],
+      ['sheet','Title of the list','line','SOA for {semester}',M,SHEET],
+      ['row','Apply button beside a subject','line','Apply',M,SHEET],
+      ['done','Button that closes the list','line','Done',M,SHEET],
+      ['noteOpen','Note under the list, SOA open','text','You can cancel a request as long as it has not passed.',M,SHEET],
+      ['noteShut','Note under the list, SOA closed','text','New SOA requests are closed at the moment.',M,SHEET]]},
+    {key:'photo',name:'Change Photo',about:'What students read before choosing a photo',preview:true,fields:[
+      ['title','Title','line','Change Photo'],
+      ['text','Description','text','Your photo appears on your record, the rankings and every school document.'],
+      ['rules','Requirements','list',['Use your own character, one person only','Face clearly visible and facing forward','No frames, text or heavy filters']],
+      ['choose','Choose button','line','Choose Photo','',PHOTO],
+      ['original','Original photo button','line','Use Original Photo','',PHOTO],
+      ['later','Button that leaves the window','line','Not Now','',PHOTO],
+      ['closeOwn','Button that leaves the window, own photo in use','line','Close','',PHOTO],
+      ['shut','Note when photo changes are closed','text','Photo changes are closed at the moment.','',PHOTO],
+      ['adjust','Title while adjusting','line','Adjust Photo','',PHOTO],
+      ['looks','Line under the small previews','line','How it looks on your record, documents and lists','',PHOTO],
+      ['send','Save button','line','Save Photo','',PHOTO],
+      ['another','Choose another button','line','Choose Another','',PHOTO],
+      ['removeText','Question before going back to the original','text','Your own photo will be removed and the original from the school system will be shown again.','',PHOTO],
+      ['removeYes','Yes button','line','Yes, Use Original','',PHOTO],
+      ['removeNo','No button','line','Keep My Photo','',PHOTO]]},
+    {key:'login',name:'Gakusei Login',about:'The login page of students',fields:[
+      ['small','Small line above the title','line','MAHOUTOKORO • GAKUSEI AUTHENTICATION',D,LOGIN],
+      ['title','Title','line','Gakusei Login'],
+      ['text','Description','text','Login with the ID and password registered in the school system. You can then change your photo and use SOA on your own record.'],
+      ['idLabel','Label of the ID','line','Gakusei ID','',LOGIN+' label'],
+      ['idHint','Words inside the ID box','line','Enter your Gakusei ID','','#studentLoginIdInput'],
+      ['passLabel','Label of the password','line','Password','',LOGIN+' label'],
+      ['passHint','Words inside the password box','line','Enter your password','','#studentLoginPasswordInput'],
+      ['button','Login button','line','LOGIN','','#studentLoginSubmitButton'],
+      ['inSmall','Logged in: small line','line','AUTHENTICATED GAKUSEI SESSION','','#studentSessionView'],
+      ['inText','Logged in: description','text','SOA is available only on this exact student record, for PROMOTED semesters with C / 良 (Ryō) or D / 可 (Ka).','','#studentSessionView'],
+      ['inPhoto','Logged in: photo button','line','CHANGE PHOTO','','#studentSessionView'],
+      ['inOut','Logged in: log out button','line','LOG OUT','','#studentSessionView'],
+      ['close','Close button','line','CLOSE','',LOGIN]]},
+    {key:'account',store:'login',name:'Account',about:'The Account page',fields:[
+      ['accTitle','Page title','line','Account',M,'[data-ap-screen="account"] .apBar'],
+      ['accCard','Card title, logged out','line','Gakusei session',M,ACC],
+      ['account','Card description, logged out','text','Sign in to change your photo and use SOA requests on your own record.',M],
+      ['accShut','Logged in, SOA closed','line','{id} · SOA applications are closed',M,ACC],
+      ['accOn','Logged in, SOA open','line','{id} · SOA applications are open',M,ACC],
+      ['accLogin','Login button','line','Login as Gakusei',M,ACC],
+      ['accOpen','Button when logged in','line','Open my record',M,ACC],
+      ['accPhoto','Line under Change Photo','line','Choose the photo on your record',M,ACC],
+      ['accSession','Session row','line','Session details',M,ACC],
+      ['accSessionText','Session row, second line','line','What this session can do',M,ACC],
+      ['accAdmin','Admin row','line','Login as Admin',M,ACC],
+      ['accAdminText','Admin row, second line','line','For administrators and the developer',M,ACC],
+      ['accOut','Log out row','line','Log out',M,ACC],
+      ['accOutText','Log out row, second line','line','End the active session',M,ACC]]},
+    {key:'promotion',name:'Promotion Recap',about:'The promotion window',fields:[
+      ['title','Title','line','Nensei Promotion Recap',D],
+      ['phoneTitle','Title','line','Promotion Recap',M],
+      ['full','Full detail button','line','VIEW FULL DETAIL',D,PROMO],
+      ['boxSmall','Semester box: small line','line','ACADEMIC PUBLICATION SYNC',D,PROMO],
+      ['boxTitle','Semester box: title','line','Choose Promotion Semester',D,PROMO],
+      ['boxText','Semester box: description','text','Only semesters currently published through Administrator Academic Publication are available.',D,PROMO],
+      ['boxPick','Semester box: label','line','AVAILABLE SEMESTER',D,PROMO],
+      ['boxStatus','Semester box: status label','line','PUBLICATION STATUS',D,PROMO],
+      ['sumAll','Total of students','line','Total Students',D,PROMO+' .summaryLabel'],
+      ['sumUp','Total promoted','line','Promoted',D,PROMO+' .summaryLabel'],
+      ['sumStay','Total retained','line','Retained',D,PROMO+' .summaryLabel'],
+      ['sumNone','Total unspecified','line','Unspecified',D,PROMO+' .summaryLabel'],
+      ['hint','Hint above the lists','line','Tap a Nensei to open its list',D,PROMO],
+      ['openAll','Open all button','line','EXPAND ALL',D,PROMO],
+      ['shutAll','Close all button','line','COLLAPSE ALL',D,PROMO],
+      ['hName','Column: student','line','Gakusei',D,PROMO+HEADS],
+      ['hId','Column: ID','line','Gakusei ID',D,PROMO+HEADS],
+      ['hHouse','Column: house','line','House',D,PROMO+HEADS],
+      ['hStatus','Column: status','line','Status',D,PROMO+HEADS],
+      ['hRank','Column: ranking','line','Ranking',D,PROMO+HEADS],
+      ['hNote','Column: remarks','line','Remarks',D,PROMO+HEADS],
+      ['close','Close button','line','CLOSE',D,PROMO],
+      ['phonePage','Title of the page','line','Registers',M,'[data-ap-screen="registers"] .apBar'],
+      ['phoneUp','Word after the number promoted','line','promoted',M,'#apRegPromotion .apKinds'],
+      ['phoneStay','Word after the number retained','line','retained',M,'#apRegPromotion .apKinds'],
+      ['phoneNone','Word after the number unspecified','line','unspecified',M,'#apRegPromotion .apKinds'],
+      ['phoneAll','All button','line','All',M,'#apRegPromotion'],
+      ['phoneFull','Full detail link','line','View full detail',M,'#apRegPromotion']]},
+    {key:'graduated',name:'Graduated Gakusei',about:'The alumni register',fields:[
+      ['small','Small line above the title','line','卒業生名簿',D,'#graduatedModal'],
+      ['title','Title','line','Graduated Gakusei'],
+      ['text','Description','text','Alumni register by graduation cohort',D],
+      ['openAll','Open all button','line','EXPAND ALL',D,'#graduatedModal'],
+      ['shutAll','Close all button','line','COLLAPSE ALL',D,'#graduatedModal'],
+      ['hint','Hint above the lists','line','Open a cohort to see its graduates',D,'#graduatedModal'],
+      ['hWave','Column: cohort','line','Gelombang',D,'#graduatedModal'+HEADS],
+      ['hName','Column: student','line','Gakusei',D,'#graduatedModal'+HEADS],
+      ['hId','Column: ID','line','Gakusei ID',D,'#graduatedModal'+HEADS],
+      ['hDate','Column: date','line','Graduation Date',D,'#graduatedModal'+HEADS],
+      ['close','Close button','line','CLOSE',D,'#graduatedModal'],
+      ['phoneCount','Number of alumni','line','{count} alumni in {number} cohorts',M,'#apRegGraduated'],
+      ['phoneAll','Link to all alumni','line','Show all alumni',M,'#apRegGraduated'],
+      ['phoneAllPage','Page of all alumni: title','line','All alumni',M,'#apPages .apBar']]},
+    {key:'alumnus',store:'graduated',name:'Data of a Graduate',about:'What only graduates have on their page',fields:[
+      ['certificate','Certificate heading','line','STUDY COMPLETION CERTIFICATE',D,DATA],
+      ['certificateOpen','Certificate button','line','OPEN STUDY COMPLETION CERTIFICATE',D,DATA],
+      ['datesSmall','Small line of the dates','line','ACADEMIC MILESTONES',D,DATA],
+      ['datesTitle','Title of the dates','line','Enrollment & Graduation',D,DATA],
+      ['dateIn','Enrollment date','line','ENROLLMENT DATE',D,DATA],
+      ['dateOut','Graduation date','line','GRADUATION DATE',D,DATA],
+      ['life','Life after graduation','line','LIFE AFTER GRADUATION',D,LIFE],
+      ['phoneCard','Certificate tile and page','line','Certificate',M,'#asTiles,#apPages .apBar'],
+      ['phoneCard2','Certificate tile, second line','line','Completion',M,'#asTiles'],
+      ['phoneCardName','Certificate page: name','line','Study Completion Certificate',M,'#apPages .apSub'],
+      ['phoneCardOpen','Certificate page: button','line','Open certificate',M,'#apPages'],
+      ['phoneIn','Enrollment date','line','Enrollment date',M,FACT],
+      ['phoneOut','Graduation date','line','Graduation date',M,FACT],
+      ['phoneLife','Life after graduation','line','After Graduation',M,JOUR],
+      ['stay','Resident of JMC: title','line','POST-GRADUATION RESIDENCY',D,LIFE],
+      ['phoneStay','Resident of JMC: title','line','Post-Graduation Residency',M,JOUR],
+      ['stayText','Resident of JMC: story','text','Upon graduation, destiny guided this Gakusei to JMC, where they were welcomed as a resident under ID {id}.','',LIFE],
+      ['left','Former resident: title','line','RESIDENCY CONCLUDED',D,LIFE],
+      ['phoneLeft','Former resident: title','line','Residency Concluded',M,JOUR],
+      ['leftText','Former resident: story','text','After graduation, this Gakusei embraced life within JMC for a time, under Resident ID {id}, before ultimately choosing a new path, voluntarily withdrawing their residency and returning to the ordinary world.','',LIFE],
+      ['beyond','Never a resident: title','line','BEYOND JMC',D,LIFE],
+      ['phoneBeyond','Never a resident: title','line','Beyond JMC',M,JOUR],
+      ['beyondText','Never a resident: story','text','Upon graduation, destiny may lead this Gakusei either back to the ordinary world or onward to life as an adult wizard under the auspices of JMC.','',LIFE],
+      ['devoted','Devoted student: heading','line','DEVOTED STUDENT',D,ACAD],
+      ['devotedFile','Devoted student: Kōron','line','Devoted Student Kōron',D,ACAD],
+      ['devotedOpen','Devoted student: Kōron button','line','VIEW KŌRON',D,ACAD],
+      ['devotedSmall','Devoted student: small line','line','Culminating Scholarly Work',D,ACAD],
+      ['devotedTitle','Devoted student: title','line','Devoted Student Title','',ACAD+','+JOUR],
+      ['devotedSubject','Devoted student: subject','line','Devoted Student Subject',D,ACAD],
+      ['devotedText','Devoted student: description','text','A final testament of study, discipline, and magical devotion.',D,ACAD],
+      ['devotedScore','Devoted student: score','line','Devoted Student Score',D,ACAD],
+      ['devotedFinal','Devoted student: line under the score','line','Final Devotion Score',D,ACAD],
+      ['phoneDevoted','Devoted student: heading','line','Devoted Student',M,JOUR],
+      ['phoneSubject','Devoted student: subject','line','Subject',M,JOUR+' dt'],
+      ['phoneScore','Devoted student: score','line','Score',M,JOUR+' dt'],
+      ['phoneKoron','Devoted student: Kōron button','line','View Kōron',M,JOUR]]}
+  ];
+  const screenQuery=window.matchMedia('(max-width: 768px)'),SCREENS=['desktop','phone'];
+  const screen=()=>screenQuery.matches?'phone':'desktop';
+  const fieldsOf=(group,where)=>group.fields.filter(field=>!field[4]||field[4]===where);
+  const groupOf=key=>GROUPS.find(group=>group.key===key);
+  const storeOf=group=>group.store||group.key;
+  const STORES=Array.from(new Set(GROUPS.map(storeOf)));
+  /* every field of one stored row for one screen; the names are unique within a row */
+  const storedFields=(store,where)=>GROUPS.filter(group=>storeOf(group)===store).flatMap(group=>fieldsOf(group,where));
+  const originals={};
+  GROUPS.forEach(group=>{const own=originals[storeOf(group)]=originals[storeOf(group)]||{};group.fields.forEach(field=>{own[field[0]]=field[3]})});
+  let saved={},open=true,ready=false,listeners=[];
+  const held=new Map();
+
+  /* a stored group: {desktop:{…},phone:{…}}. Wording saved before the two were
+     kept apart lies directly in the group and counts for both. */
+  function read(rows){
+    const next={};
+    Object.keys(rows).forEach(key=>{
+      if(!originals[key])return;
+      try{
+        const value=JSON.parse(rows[key])||{},group={};
+        SCREENS.forEach(where=>{
+          group[where]={};
+          storedFields(key,where).forEach(([field,,kind])=>[value,value[where]].forEach(source=>{
+            const item=source&&source[field];
+            if(kind==='list'&&Array.isArray(item))group[where][field]=item.map(String).filter(line=>line.trim());
+            /* a title, label or button is never left without words */
+            else if(kind!=='list'&&typeof item==='string'&&(kind!=='line'||item.trim()))group[where][field]=item;
+          }));
+        });
+        next[key]=group;
+      }catch(error){}
+    });
+    return next;
+  }
+  /* wording that mentions the photo waits until the Apps Script can store one */
+  const EARLIER={
+    'login.text':'Login with the ID and password registered in the school system. SOA access is available only on your own student record.',
+    'login.account':'Sign in to use SOA requests on your own record.'
+  };
+  const get=path=>{
+    const [group,field]=path.split('.'),mine=saved[group]?saved[group][screen()][field]:undefined; /* group: the stored row */
+    if(mine!==undefined)return mine;
+    return !ready&&EARLIER[path]||originals[group][field];
+  };
+  /* ---------- swap ----------
+     Fields with a place are found on the page by their original wording, also in
+     what is drawn later, and get their new wording before anything is painted. */
+  let swaps=new Map(),shapes=[],watcher=null;
+  const swapped=new Map();
+  function collect(){
+    shapes=[];
+    const where=screen(),map=new Map();
+    GROUPS.forEach(group=>{
+      const mine=saved[storeOf(group)]?saved[storeOf(group)][where]:null;
+      if(mine)fieldsOf(group,where).forEach(([field,,,original,,place])=>{
+        if(!place||mine[field]===undefined||mine[field]===original)return;
+        if(/\{\w+\}/.test(original)){
+          const names=[],shape=new RegExp('^'+original.split(/(\{\w+\})/).map(part=>/^\{\w+\}$/.test(part)?(names.push(part),'(.+?)'):part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('')+'$');
+          shapes.push({shape,place,fill:word=>{const found=word.match(shape);return names.reduce((line,name,index)=>line.split(name).join(found[index+1]),mine[field])}});
+          return;
+        }
+        if(!map.has(original))map.set(original,[]);
+        map.get(original).push([place,mine[field]]);
+      });
+    });
+    return map;
+  }
+  /* the new wording of a text inside an element, or null */
+  function wordFor(word,element){
+    const list=swaps.get(word),hit=list&&list.find(([place])=>element.closest(place));
+    if(hit)return hit[1];
+    const like=shapes.find(item=>item.shape.test(word)&&element.closest(item.place));
+    return like?like.fill(word):null;
+  }
+  /* item: a text node or an input with words inside */
+  function swapOne(item){
+    const name=item.nodeType===3?'nodeValue':'placeholder',raw=item[name],before=swapped.get(item);
+    if(!raw||before&&before.now===raw)return;
+    const word=raw.trim(),element=item.nodeType===3?item.parentElement:item,next=word&&element?wordFor(word,element):null;
+    if(next===null)return;
+    const now=raw.replace(word,()=>next);
+    swapped.set(item,{raw,now,name});
+    item[name]=now;
+  }
+  function swapIn(root){
+    if(root.nodeType===3){swapOne(root);return}
+    if(root.nodeType!==1)return;
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),found=[];
+    const known=word=>swaps.has(word)||shapes.some(item=>item.shape.test(word));
+    while(walker.nextNode())if(known(walker.currentNode.nodeValue.trim()))found.push(walker.currentNode);
+    if(root.matches('input'))found.push(root);
+    found.concat(Array.from(root.querySelectorAll('input[placeholder]'))).forEach(swapOne);
+  }
+  function swapAll(){
+    swapped.forEach((item,node)=>{if(node[item.name]===item.now)node[item.name]=item.raw});
+    swapped.clear();
+    swaps=collect();
+    if(!swaps.size&&!shapes.length)return;
+    if(!watcher){
+      watcher=new MutationObserver(records=>{
+        if(!swaps.size&&!shapes.length)return;
+        records.forEach(record=>{if(record.type==='characterData')swapOne(record.target);else record.addedNodes.forEach(swapIn)});
+        if(swapped.size>600)swapped.forEach((item,node)=>{if(!node.isConnected)swapped.delete(node)});
+      });
+      watcher.observe(document.body,{childList:true,subtree:true,characterData:true});
+    }
+    swapIn(document.body);
+  }
+
+  function apply(){
+    document.querySelectorAll('[data-site-text]').forEach(element=>{
+      const value=get(element.dataset.siteText);
+      if(element.textContent!==value)element.textContent=value;
+    });
+    listeners.forEach(listener=>{try{listener()}catch(error){console.warn(error)}});
+    swapAll();
+  }
+  /* only the fields of the edited group are replaced; the rest of the row stays */
+  function merge(row,{where,names,changed}){
+    const mine=Object.assign({},row&&row[where]);
+    names.forEach(name=>{delete mine[name]});
+    return Object.assign({},row,{[where]:Object.assign(mine,changed)});
+  }
+  /* a row as it is stored: versions without a change are left out */
+  function pack(group){
+    const store={};
+    SCREENS.forEach(name=>{if(group&&group[name]&&Object.keys(group[name]).length)store[name]=group[name]});
+    return Object.keys(store).length?JSON.stringify(store):'';
+  }
+  function use(rows){
+    const now=Date.now(),next=Object.assign({},rows);
+    /* what was saved here a moment ago wins over a sheet that still answers with the old text */
+    held.forEach((item,id)=>{
+      if(now-item.at>HOLD_MS){held.delete(id);return}
+      let value=item.value;
+      /* only the version that was saved here; the other one may be newer in the sheet */
+      if(item.where)value=pack(merge(read({[item.key]:next[item.key]||'{}'})[item.key],item));
+      if(value)next[item.key]=value;else delete next[item.key];
+    });
+    saved=read(next);
+    open=next.photoOpen!=='false';
+    try{localStorage.setItem(STORE,JSON.stringify(next))}catch(error){}
+    apply();
+  }
+  async function load(fresh){
+    const result=await GakuseiDataService.getSiteText(Boolean(fresh));
+    if(!result)return ready;
+    ready=result.ready;
+    use(result.rows);
+    return ready;
+  }
+  function start(){
+    try{const kept=JSON.parse(localStorage.getItem(STORE)||'null');if(kept&&typeof kept==='object'){saved=read(kept);open=kept.photoOpen!=='false'}}catch(error){}
+    apply();
+    /* turning a tablet or resizing the window moves to the wording of the other screen */
+    screenQuery.addEventListener('change',apply);
+    return load(false);
+  }
+  /* values: the group as typed for that screen. Only the differences are stored,
+     next to the wording of the other screen, which is read again first. */
+  async function save(key,values,where){
+    const group=groupOf(key),store=storeOf(group),changed={},names=fieldsOf(group,where).map(field=>field[0]);
+    fieldsOf(group,where).forEach(([field,,,original])=>{if(JSON.stringify(values[field])!==JSON.stringify(original))changed[field]=values[field]});
+    const edit={key:store,where,names,changed};
+    await load(true).catch(()=>false);
+    await SiteBackend.admin('adminSaveSiteText',{key:store,value:pack(merge(saved[store],edit))});
+    held.set(key+'|'+where,Object.assign({at:Date.now()},edit));
+    use(rowsNow());
+  }
+  async function setOpen(next){
+    await SiteBackend.admin('adminSetPhotoOpen',{open:next?'true':'false'});
+    held.set('photoOpen',{at:Date.now(),key:'photoOpen',value:next?'':'false'});
+    use(rowsNow());
+  }
+  function rowsNow(){try{return JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(error){const rows={};Object.keys(saved).forEach(key=>{rows[key]=JSON.stringify(saved[key])});return rows}}
+  /* what the editor works with: only the fields that exist on that screen */
+  const first=(key,where)=>{const out={};fieldsOf(groupOf(key),where).forEach(field=>{out[field[0]]=field[3]});return JSON.parse(JSON.stringify(out))};
+  /* the part of a stored row that belongs to one group */
+  const mineOf=(key,where)=>{const group=groupOf(key),row=saved[storeOf(group)],out={};if(row)fieldsOf(group,where).forEach(([field])=>{if(row[where][field]!==undefined)out[field]=row[where][field]});return out};
+  const values=(key,where)=>JSON.parse(JSON.stringify(Object.assign(first(key,where),mineOf(key,where))));
+  const groups=where=>GROUPS.map(group=>Object.assign({},group,{fields:fieldsOf(group,where)})).filter(group=>group.fields.length);
+
+  return{groups,screen,get,start,load,save,setOpen,values,originals:first,
+    changed:(key,where)=>Object.keys(mineOf(key,where)).length>0,photoOpen:()=>open,ready:()=>ready,onChange:listener=>listeners.push(listener)};
+})();
+
+/* description + requirements as they appear above a form */
+function siteWordsHtml(description,rules){
+  return (description?'<p class="phText">'+escapeHtml(description)+'</p>':'')+
+    (rules&&rules.length?'<ul class="phRules">'+rules.map(rule=>'<li>'+escapeHtml(rule)+'</li>').join('')+'</ul>':'');
+}
+
+const PhotoStudio=(()=>{
+  const FULL=800,SMALL=240,MAX_CHARS=880000;
+  let view=null;
+
+  const houseOfId=id=>/KSI/.test(id)?'kosei':/TSY/.test(id)?'tsukiyomi':/YMY/.test(id)?'yamiyo':'';
+  const me=()=>StudentPortalAuth.current();
+  const custom=()=>me()?GakuseiDataService.ownPhoto(me().id):null;
+
+  /* the camera buttons: only on the record of the student who is logged in */
+  function sync(){
+    const mine=GakuseiDataService.ownPhotosReady()&&StudentPortalAuth.matchesStudent(currentStudentId);
+    ['asPhotoEdit','profilePhotoEdit'].forEach(id=>{const button=$(id);if(button)button.hidden=!mine});
+    const session=$('studentPhotoButton');
+    if(session)session.hidden=!(GakuseiDataService.ownPhotosReady()&&StudentPortalAuth.isAuthenticated());
+  }
+
+  /* ---------- the panel: a bottom sheet on phones, a window on desktop ---------- */
+  function open(){
+    if(alive()||!me()||!GakuseiDataService.ownPhotosReady())return;
+    const phone=PhoneApp.isPhone(),house=houseOfId(me().id),element=document.createElement('div');
+    element.className=(phone?'apSheet cpSheet ':'')+'phStudio'+(house?' dorm-'+house:'');
+    if(!phone)element.id='photoStudio';
+    element.tabIndex=-1;
+    element.setAttribute('role','dialog');
+    element.setAttribute('aria-modal','true');
+    element.setAttribute('aria-label',SiteText.get('photo.title'));
+    element.innerHTML='<div class="'+(phone?'apSheetBox ':'')+'phBox"></div>';
+    view={element,phone,box:element.firstChild,back:document.activeElement,picture:null,busy:false};
+    element.addEventListener('click',event=>{
+      const button=event.target.closest('[data-ph]');
+      if(button)press(button.dataset.ph);
+      else if(!event.target.closest('.phBox')&&!view.picture&&!view.busy)close();
+    });
+    if(phone)PhoneApp.layer(element);
+    else{document.body.appendChild(element);document.body.classList.add('ph-open');element.focus({preventScroll:true})}
+    drawStart();
+  }
+  function close(){
+    if(!view)return;
+    const {element,phone,back}=view;
+    view=null;
+    if(phone){if(element.isConnected&&!element.hidden)PhoneApp.closePage();return}
+    element.remove();
+    document.body.classList.remove('ph-open');
+    if(back&&back.isConnected)back.focus({preventScroll:true});
+  }
+  /* the phone's own Back button removes the sheet without asking us */
+  const alive=()=>{if(view&&!view.element.isConnected)view=null;return Boolean(view)};
+  const button=(action,label,look,off)=>'<button type="button" class="'+(look||'phNo')+'" data-ph="'+action+'"'+(off?' disabled':'')+'>'+label+'</button>';
+
+  const top=title=>'<div class="phTop"><h2>'+title+'</h2><button type="button" class="phX" data-ph="close" aria-label="Close"></button></div>';
+
+  function drawStart(message){
+    if(!alive())return;
+    view.picture=null;
+    const isOpen=SiteText.photoOpen(),own=custom();
+    view.box.innerHTML=top(escapeHtml(SiteText.get('photo.title')))+
+      siteWordsHtml(SiteText.get('photo.text'),SiteText.get('photo.rules'))+
+      (isOpen?'':'<p class="phNote">Photo changes are closed at the moment.</p>')+
+      (message?'<p class="phNote is-bad" role="alert">'+escapeHtml(message)+'</p>':'')+
+      '<input type="file" class="phFile" accept="image/jpeg,image/png,image/webp" aria-label="Choose a photo" tabindex="-1">'+
+      button('choose','Choose Photo','phGo',!isOpen)+
+      (own?button('original','Use Original Photo'):'')+button('close',own?'Close':'Not Now');
+    view.box.querySelector('.phFile').addEventListener('change',event=>{const file=event.target.files&&event.target.files[0];if(file)load(file)});
+    view.box.scrollTop=0;
+  }
+
+  function drawOriginal(message){
+    view.box.innerHTML=top('Use Original Photo')+'<p class="phText">Your own photo will be removed and the original from the school system will be shown again.</p>'+
+      (message?'<p class="phNote is-bad" role="alert">'+escapeHtml(message)+'</p>':'')+
+      button('remove','Yes, Use Original','phGo')+button('start','Keep My Photo');
+  }
+
+  async function press(action){
+    if(!alive()||view.busy)return;
+    if(action==='choose')view.box.querySelector('.phFile').click();
+    else if(action==='close')close();
+    else if(action==='start')drawStart();
+    else if(action==='original')drawOriginal();
+    else if(action==='remove')remove();
+    else if(action==='send')send();
+  }
+
+  /* ---------- choosing and framing ---------- */
+  async function load(file){
+    const url=URL.createObjectURL(file),image=new Image();
+    image.decoding='async';
+    try{
+      await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;image.src=url});
+      if(!image.naturalWidth)throw new Error('empty');
+    }catch(error){
+      URL.revokeObjectURL(url);
+      drawStart('This file could not be opened. Choose a JPG or PNG photo.');
+      return;
+    }
+    if(!alive()){URL.revokeObjectURL(url);return}
+    /* very large photos are made smaller once, so moving them stays smooth */
+    const w=image.naturalWidth,h=image.naturalHeight,ratio=Math.min(1,2000/Math.min(w,h),3200/Math.max(w,h)),source=document.createElement('canvas');
+    source.width=Math.max(1,Math.round(w*ratio));source.height=Math.max(1,Math.round(h*ratio));
+    const context=source.getContext('2d');
+    context.fillStyle='#fff';context.fillRect(0,0,source.width,source.height);
+    context.imageSmoothingQuality='high';
+    context.drawImage(image,0,0,source.width,source.height);
+    URL.revokeObjectURL(url);
+    view.picture={source,w:source.width,h:source.height,zoom:1,x:.5,y:h>w?.36:.5,small:Math.min(w,h)<360};
+    drawFrame();
+  }
+
+  function drawFrame(message){
+    const p=view.picture;
+    view.box.innerHTML=top('Adjust Photo')+
+      '<div class="phStage" tabindex="0" role="group" aria-label="Photo. Drag to move, pinch or scroll to zoom. Arrow keys also move it."><canvas width="'+FULL+'" height="'+FULL+'"></canvas><i aria-hidden="true"></i></div>'+
+      '<label class="phZoom"><span aria-hidden="true"></span><input type="range" min="1" max="4" step="0.01" value="'+p.zoom+'" aria-label="Zoom"><span class="is-big" aria-hidden="true"></span></label>'+
+      '<div class="phLooks" aria-hidden="true"><canvas width="184" height="184"></canvas><canvas width="96" height="96"></canvas><canvas width="64" height="64"></canvas><p>How it looks on your record, documents and lists</p></div>'+
+      (p.small?'<p class="phNote">This photo is quite small and may look blurry.</p>':'')+
+      (message?'<p class="phNote is-bad" role="alert">'+escapeHtml(message)+'</p>':'')+
+      button('send','Save Photo','phGo')+button('choose','Choose Another')+
+      '<input type="file" class="phFile" accept="image/jpeg,image/png,image/webp" aria-label="Choose a photo" tabindex="-1">';
+    view.box.querySelector('.phFile').addEventListener('change',event=>{const file=event.target.files&&event.target.files[0];if(file)load(file)});
+    const stage=view.box.querySelector('.phStage'),range=view.box.querySelector('.phZoom input');
+    range.addEventListener('input',()=>{p.zoom=Number(range.value);paint()});
+    move(stage,range);
+    view.box.scrollTop=0;
+    paint();
+  }
+
+  /* the square cut from the photo: centre x,y (0–1) and zoom 1–4 */
+  function cut(){
+    const p=view.picture,side=Math.min(p.w,p.h)/p.zoom;
+    const half=side/2,x=Math.min(p.w-half,Math.max(half,p.x*p.w)),y=Math.min(p.h-half,Math.max(half,p.y*p.h));
+    p.x=x/p.w;p.y=y/p.h;
+    return{x:x-half,y:y-half,side};
+  }
+  let frame=0;
+  function paint(){
+    if(frame)return;
+    frame=requestAnimationFrame(()=>{
+      frame=0;
+      if(!alive()||!view.picture)return;
+      const area=cut();
+      view.box.querySelectorAll('canvas').forEach(canvas=>{
+        const context=canvas.getContext('2d');
+        context.imageSmoothingQuality='high';
+        context.drawImage(view.picture.source,area.x,area.y,area.side,area.side,0,0,canvas.width,canvas.height);
+      });
+    });
+  }
+  function move(stage,range){
+    const p=view.picture,points=new Map();
+    let gap=0;
+    const zoomTo=value=>{p.zoom=Math.min(4,Math.max(1,value));range.value=p.zoom;paint()};
+    const shift=(dx,dy)=>{const side=Math.min(p.w,p.h)/p.zoom,width=stage.clientWidth||1;p.x-=dx/width*side/p.w;p.y-=dy/width*side/p.h;cut();paint()};
+    const spread=()=>{const [a,b]=Array.from(points.values());return Math.hypot(a.x-b.x,a.y-b.y)||1};
+    stage.addEventListener('pointerdown',event=>{
+      points.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      try{stage.setPointerCapture(event.pointerId)}catch(error){}
+      if(points.size===2)gap=spread();
+      event.preventDefault();
+      stage.focus({preventScroll:true});
+    });
+    stage.addEventListener('pointermove',event=>{
+      const last=points.get(event.pointerId);
+      if(!last||view&&view.busy)return;
+      const share=points.size;
+      shift((event.clientX-last.x)/share,(event.clientY-last.y)/share);
+      points.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if(share===2){const now=spread();zoomTo(p.zoom*now/gap);gap=now}
+    });
+    ['pointerup','pointercancel','lostpointercapture'].forEach(name=>stage.addEventListener(name,event=>{points.delete(event.pointerId);if(points.size===2)gap=spread()}));
+    stage.addEventListener('wheel',event=>{event.preventDefault();if(!view.busy)zoomTo(p.zoom*Math.exp(-event.deltaY*.0016))},{passive:false});
+    stage.addEventListener('keydown',event=>{
+      const step={ArrowLeft:[14,0],ArrowRight:[-14,0],ArrowUp:[0,14],ArrowDown:[0,-14]}[event.key];
+      if(step)shift(step[0],step[1]);
+      else if(event.key==='+'||event.key==='=')zoomTo(p.zoom+.12);
+      else if(event.key==='-')zoomTo(p.zoom-.12);
+      else return;
+      event.preventDefault();
+    });
+  }
+
+  function jpeg(size,limit){
+    const canvas=document.createElement('canvas'),area=cut();
+    canvas.width=canvas.height=size;
+    const context=canvas.getContext('2d');
+    context.imageSmoothingQuality='high';
+    context.drawImage(view.picture.source,area.x,area.y,area.side,area.side,0,0,size,size);
+    let quality=.9,data=canvas.toDataURL('image/jpeg',quality);
+    while(data.length>limit&&quality>.4){quality-=.1;data=canvas.toDataURL('image/jpeg',quality)}
+    return data;
+  }
+
+  function wait(words){
+    view.busy=true;
+    view.box.classList.add('is-busy');
+    view.box.querySelectorAll('button,input').forEach(item=>{item.disabled=true});
+    const go=view.box.querySelector('.phGo');
+    if(go)go.textContent=words;
+  }
+  async function send(){
+    const image=jpeg(FULL,MAX_CHARS),thumb=jpeg(SMALL,140000),id=me()&&me().id,mine=view;
+    wait('Saving…');
+    try{
+      const result=await SiteBackend.student('setMyPhoto',{image,thumb},60000);
+      GakuseiDataService.noteOwnPhoto(result.id||id,result);
+      finish(mine,'Your new photo is on your record.');
+    }catch(error){
+      if(!alive()||view!==mine){setStatus('Your photo was not saved. '+error.message);return}
+      view.busy=false;view.box.classList.remove('is-busy');
+      drawFrame(error.message);
+      view.box.querySelector('.is-bad').scrollIntoView({block:'nearest'});
+    }
+  }
+  async function remove(){
+    const id=me()&&me().id,mine=view;
+    wait('Removing…');
+    try{
+      await SiteBackend.student('removeMyPhoto',{},45000);
+      GakuseiDataService.noteOwnPhoto(id,null);
+      finish(mine,'Your original photo is shown again.');
+    }catch(error){
+      if(!alive()||view!==mine){setStatus('Your photo was not removed. '+error.message);return}
+      view.busy=false;view.box.classList.remove('is-busy');
+      drawOriginal(error.message);
+    }
+  }
+  function finish(mine,words){
+    if(alive()&&view===mine)close();
+    refresh();
+    setStatus(words);
+  }
+  /* every place that shows the photo reads it again */
+  function refresh(){
+    GakuseiRoster.expire();
+    if(currentStudentId)fetchStudent(currentStudentId,true);
+    if(document.body.classList.contains('front-mode'))loadCurrentGpRanking(true);
+    PhoneApp.renderAccount();
+  }
+
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&alive()&&!view.phone&&!view.busy){event.stopPropagation();close()}},true);
+  return{open,sync,refresh};
+})();
+
+/* =========================================================
+   V189 — ADMIN: photos and site text (the second and third page)
+   ========================================================= */
+const AdminMore=(()=>{
+  let page='desk',query='',ask='',group='home',openGroup='',where='desktop',seek='',loading=false;
+  const drafts={},notes={},busy=new Set();
+  const say=(key,text,bad)=>{notes[key]=text?{text,bad:Boolean(bad)}:null};
+  const noteHtml=key=>notes[key]?'<p class="adNote'+(notes[key].bad?' is-bad':'')+'" role="status">'+escapeHtml(notes[key].text)+'</p>':'';
+  const reason=error=>String(error&&error.message||error||'').trim();
+  const button=(action,label,look,extra)=>'<button type="button" class="adBtn is-'+look+'" data-am="'+action+'"'+(extra||'')+'>'+label+'</button>';
+  const askHtml=(text,yes,look)=>'<div class="adAsk" role="group"><p>'+text+'</p><div>'+button('no','Not Now','quiet')+button('yes',yes,look||'gold')+'</div></div>';
+  const key=id=>String(id||'').replace(/\s+/g,'').toUpperCase();
+  const person=id=>(GakuseiRoster.rows()||[]).find(row=>key(row.nomorId)===key(id))||null;
+  const setupHtml='<section class="adCard adSetup"><h3>Not connected yet</h3><p class="adText">Add Foto_dan_Teks.gs to your Apps Script and run siapkanFotoDanTeks once. Then press Refresh here.</p></section>';
+
+  /* ---------- photos ---------- */
+  function accessHtml(){
+    const on=SiteText.photoOpen(),word=busy.has('open')?'<button type="button" class="adBtn is-line" disabled>'+(on?'Closing…':'Opening…')+'</button>':'';
+    return '<div class="phAccess"><div><h3>Photo Changes</h3><p class="adState'+(on?' is-on':'')+'">'+(on?'Open':'Closed')+'</p><p class="adText">'+(on?'Students who are logged in can change their own photo.':'Students cannot change their photo. Photos already in use stay.')+'</p></div>'+
+      (word||(ask==='open'?(on?askHtml('Close photo changes for every student?','Yes, Close','red'):askHtml('Let students change their own photo?','Yes, Open')):button('open',on?'Close Photo Changes':'Open Photo Changes',on?'line':'gold')))+'</div>'+noteHtml('open');
+  }
+  function face(urls,name,house,className){
+    return '<span class="adFace '+(className||'')+(house?' dorm-'+house:'')+'" aria-hidden="true"><b>'+escapeHtml(String(name||'?').trim().charAt(0)||'?')+'</b>'+(urls&&urls.length?gradImage(PhoneApp.sized(urls,200),''):'')+'</span>';
+  }
+  function photosHtml(){
+    const words=query.normalize('NFKC').toLowerCase().trim();
+    const all=GakuseiDataService.ownPhotoList().map(item=>Object.assign({row:person(item.id)},item));
+    const rows=all.filter(item=>!words||[item.id,item.name,item.row&&item.row.namaLatin].some(value=>String(value||'').normalize('NFKC').toLowerCase().includes(words)));
+    if(!all.length)return noteHtml('photos')+'<p class="adEmpty">Every student uses the original photo.</p>';
+    if(!rows.length)return noteHtml('photos')+'<p class="adEmpty">Nothing matches “'+escapeHtml(query)+'”.</p>';
+    return noteHtml('photos')+'<ol class="adRows">'+rows.map(item=>{
+      const name=item.row&&item.row.namaLatin||item.name||item.id,house=item.row?PhoneApp.houseOf(item.row):'',when=formatAdminTimestamp(item.updatedAt);
+      const original=(item.row&&item.row.photoUrls||[]).filter(url=>!item.urls.includes(url)),asking=ask==='reset|'+item.id;
+      return '<li class="adRow adPhoto'+(asking?' is-ask':'')+'">'+face(item.urls,name,house,'is-big')+
+        '<div class="adWho"><button type="button" data-open-student="'+escapeHtml(item.id)+'" title="Open student record">'+escapeHtml(name)+'</button><em>'+escapeHtml(item.id)+'</em>'+(when?'<em>Changed '+escapeHtml(when)+'</em>':'')+'</div>'+
+        '<div class="adOrigin">'+face(original,name,house)+'<em>Original</em></div>'+
+        '<div class="adDo">'+(busy.has('reset|'+item.id)?'<span>Resetting…</span>':asking?'':button('reset','Reset','thin',' data-key="'+escapeHtml(item.id)+'" aria-label="Reset the photo of '+escapeHtml(name)+'"'))+'</div>'+
+        (asking?askHtml('Go back to the original photo of '+escapeHtml(name)+'?','Yes, Reset','red'):'')+'</li>';
+    }).join('')+'</ol>';
+  }
+
+  /* ---------- site text ---------- */
+  /* where: the version being edited, 'desktop' or 'phone'; each keeps its own drafts and messages */
+  const VERSIONS=[['desktop','Desktop'],['phone','Phone']];
+  const slot=(name,side)=>(side||where)+'|'+name;
+  const groupOf=(name,side)=>SiteText.groups(side||where).find(item=>item.key===name);
+  const draft=name=>drafts[slot(name)]||(drafts[slot(name)]=SiteText.values(name,where));
+  const clean=(name,values,side)=>{const out={};groupOf(name,side).fields.forEach(([field,,kind,original])=>{out[field]=kind==='list'?(values[field]||[]).map(line=>line.trim()).filter(Boolean):String(values[field]||'').trim()||(kind==='line'?original:'')});return out};
+  const dirty=(name,side=where)=>Boolean(drafts[slot(name,side)])&&JSON.stringify(clean(name,drafts[slot(name,side)],side))!==JSON.stringify(clean(name,SiteText.values(name,side),side));
+  const waiting=side=>SiteText.groups(side).some(item=>dirty(item.key,side));
+  /* finding a text by the words on the page or by its label */
+  const plain=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+  const fits=(item,field)=>!plain(seek)||[item.name,field[1],field[3],draft(item.key)[field[0]]].some(value=>plain([].concat(value).join(' ')).includes(plain(seek)));
+  const shownGroups=()=>SiteText.groups(where).filter(item=>item.fields.some(field=>fits(item,field)));
+  /* "See {semester} Point Log": the part between braces comes from the site */
+  const fillNote=original=>{const parts=String(original||'').match(/\{\w+\}/g);return parts?'<small>'+parts.join(' and ')+(parts.length>1?' are':' is')+' filled in by the site.</small>':''};
+  function formHtml(name){
+    const values=draft(name),item=groupOf(name),saved=SiteText.values(name,where),wide=!item.preview&&item.fields.length>4;
+    return '<div class="phForm'+(wide?' is-wide':'')+'" data-group="'+name+'">'+item.fields.filter(field=>fits(item,field)).map(([field,label,kind,original])=>{
+      const id='st-'+name+'-'+field;
+      if(kind==='list')return '<fieldset><legend>'+label+'</legend><ul>'+(values[field]||[]).map((line,index)=>'<li><textarea rows="1" maxlength="160" data-field="'+field+'" data-index="'+index+'" aria-label="'+label+' '+(index+1)+'">'+escapeHtml(line)+'</textarea>'+
+          '<button type="button" class="phUp" data-am="up" data-field="'+field+'" data-index="'+index+'" aria-label="Move up"'+(index?'':' disabled')+'></button><button type="button" class="phDrop" data-am="drop" data-field="'+field+'" data-index="'+index+'" aria-label="Remove"></button></li>').join('')+'</ul>'+
+          ((values[field]||[]).length<10?'<button type="button" class="phAdd" data-am="add" data-field="'+field+'">Add Requirement</button>':'')+'</fieldset>';
+      return '<div class="phField'+(kind==='line'?'':' is-long')+'"><label for="'+id+'">'+label+'</label>'+(kind==='line'?'<input id="'+id+'" type="text" maxlength="70" data-field="'+field+'" placeholder="'+escapeHtml(original)+'" value="'+escapeHtml(values[field])+'">':'<textarea id="'+id+'" rows="2" maxlength="600" data-field="'+field+'">'+escapeHtml(values[field])+'</textarea>')+
+        (original&&saved[field]!==original?'<small>Original: '+escapeHtml(original)+'</small>':'')+fillNote(original)+'</div>';
+    }).join('')+
+    '<div class="phSave">'+saveHtml(name)+'</div></div>';
+  }
+  function saveHtml(name){
+    if(busy.has('text|'+slot(name)))return '<div class="phBtns"><span></span><button type="button" class="adBtn is-gold" disabled>Saving…</button></div>';
+    if(ask==='restore|'+name)return askHtml('Bring back the original '+where+' wording of '+escapeHtml(groupOf(name).name)+'?','Yes, Restore','red');
+    return noteHtml('text|'+slot(name))+'<div class="phBtns">'+button('restore','Restore Original','quiet',(SiteText.changed(name,where)||dirty(name)?'':' disabled'))+button('save','Save','gold',dirty(name)?'':' disabled')+'</div>';
+  }
+  function previewHtml(name){
+    const values=clean(name,draft(name));
+    return groupOf(name).fields.filter(field=>!field[5]).map(([field,label,kind])=>kind==='line'?'<h4>'+escapeHtml(values[field])+'</h4>':kind==='text'?(values[field]?'<p>'+escapeHtml(values[field])+'</p>':''):values[field].length?'<ul class="phRules">'+values[field].map(line=>'<li>'+escapeHtml(line)+'</li>').join('')+'</ul>':'').join('')||'<p>Nothing is shown here.</p>';
+  }
+  const mark=name=>dirty(name)?' <i>Not saved</i>':SiteText.changed(name,where)?' <i class="is-set">Changed</i>':'';
+  const whereHtml=()=>'<div class="phWhere"><p id="phWhereAsk">Which version do you want to edit?</p><div role="group" aria-labelledby="phWhereAsk">'+
+    VERSIONS.map(([key,name])=>'<button type="button" data-am="where" data-key="'+key+'" aria-pressed="'+(where===key)+'">'+name+(waiting(key)?' <i>Not saved</i>':'')+'</button>').join('')+'</div><input type="search" class="adFind phSeek" data-am="seek" placeholder="Find a text" aria-label="Find a text" autocomplete="off" value="'+escapeHtml(seek)+'"></div>';
+  function textHtml(){
+    const list=shownGroups(),looking=Boolean(plain(seek)),none='<p class="adEmpty">No text matches “'+escapeHtml(seek)+'”.</p>';
+    if(PhoneApp.isPhone())return whereHtml()+(list.length?'':none)+list.map(item=>{const open=looking||openGroup===item.key;return '<section class="adCard phFold'+(open?' is-open':'')+'"><button type="button" class="phHead" data-am="fold" data-key="'+item.key+'" aria-expanded="'+open+'"><strong>'+escapeHtml(item.name)+mark(item.key)+'</strong><em>'+escapeHtml(item.about)+'</em></button>'+(open?formHtml(item.key):'')+'</section>'}).join('');
+    if(!list.length)return whereHtml()+none;
+    if(!list.some(item=>item.key===group))group=list[0].key;
+    const preview=groupOf(group).preview;
+    return whereHtml()+'<div class="phDesk'+(preview?'':' no-see')+'"><nav class="adCard" aria-label="Texts">'+list.map(item=>'<button type="button" class="'+(group===item.key?'is-on':'')+'" data-am="group" data-key="'+item.key+'" aria-current="'+(group===item.key)+'"><strong>'+escapeHtml(item.name)+mark(item.key)+'</strong><em>'+escapeHtml(item.about)+'</em></button>').join('')+'</nav>'+
+      '<section class="adCard phEditor">'+formHtml(group)+'</section>'+(preview?'<aside class="adCard phSee"><h3>Preview</h3><div class="phMini">'+previewHtml(group)+'</div></aside>':'')+'</div>';
+  }
+
+  /* ---------- drawing ---------- */
+  function put(id,html){
+    const element=$(id);
+    if(!element||element.adHtml===html)return;
+    const field=element.contains(document.activeElement)?document.activeElement:null,active=field&&field.dataset,caret=field&&/^(TEXTAREA|INPUT)$/.test(field.tagName)?[field.selectionStart,field.selectionEnd]:null;
+    const was=active&&[active.am||'',active.key||'',active.field||'',active.index||''].join('|');
+    const scroll=Array.from(element.querySelectorAll('.phEditor,.phDesk nav')).map(item=>item.scrollTop);
+    element.adHtml=html;
+    element.innerHTML=html;
+    element.querySelectorAll('.phEditor,.phDesk nav').forEach((item,index)=>{item.scrollTop=scroll[index]||0});
+    bindGradImages(element);
+    element.querySelectorAll('textarea').forEach(grow);
+    if(was===null)return;
+    const next=element.querySelector('.adAsk button')||Array.from(element.querySelectorAll('[data-am],[data-field]')).find(item=>[item.dataset.am||'',item.dataset.key||'',item.dataset.field||'',item.dataset.index||''].join('|')===was);
+    if(!next)return;
+    next.focus({preventScroll:true});
+    if(caret&&caret[0]!==null&&next.setSelectionRange)next.setSelectionRange(caret[0],caret[1]);
+  }
+  const grow=area=>{area.style.setProperty('height','auto','important');area.style.setProperty('height',area.scrollHeight+2+'px','important')};
+  function draw(){
+    const count=GakuseiDataService.ownPhotoList().length,menu=$('adMenu');
+    if(!menu)return;
+    const developer=AcademicPublicationControl.isDeveloper();
+    /* site text and passwords belong to the developer; the server refuses them to anyone else */
+    if(!developer&&(page==='text'||page==='keys'))page='desk';
+    menu.classList.toggle('is-dev',developer);
+    put('adMenu',[['desk','Records &amp; SOA'],['photos','Photos'+(count?' <b>'+count+'</b>':'')]].concat(developer?[['text','Site Text'],['keys','Passwords']]:[]).map(([name,label])=>'<button type="button" data-am="page" data-key="'+name+'" aria-pressed="'+(page===name)+'">'+label+'</button>').join(''));
+    $('adPageDesk').hidden=page!=='desk';
+    $('adPagePhotos').hidden=page!=='photos';
+    $('adPageText').hidden=page!=='text';
+    $('adPageKeys').hidden=page!=='keys';
+    if(page==='keys')DeveloperDesk.draw();
+    if(page==='photos'){
+      const ready=GakuseiDataService.ownPhotosReady();
+      put('adPhotoAccess',ready?accessHtml():loading?'<div class="adWait"><i></i></div>':setupHtml);
+      $('adPhotoCard').hidden=!ready;
+      if(ready){
+        put('adPhotoHead','<div class="adHead"><h3>Photos Chosen by Students</h3>'+(count>5?'<input type="search" class="adFind" placeholder="Find a name or ID" aria-label="Find a name or ID" autocomplete="off">':'')+'</div>');
+        const find=$('adPhotoHead').querySelector('.adFind');if(find&&find.value!==query)find.value=query;
+        put('adPhotoList',photosHtml());
+      }
+    }
+    if(page==='text')put('adPageText',SiteText.ready()?textHtml():loading?'<div class="adWait"><i></i><i></i><i></i></div>':setupHtml);
+  }
+  /* while typing only the buttons, the marks and the preview follow; the field stays as it is */
+  function follow(name){
+    const root=$('adPageText'),save=root.querySelector('.phForm[data-group="'+name+'"] .phSave'),mini=root.querySelector('.phMini');
+    if(save){const html=saveHtml(name);if(save.adHtml!==html){save.adHtml=html;save.innerHTML=html}}
+    if(mini)mini.innerHTML=previewHtml(name);
+    const nav=root.querySelector('[data-key="'+name+'"] strong');
+    if(nav)nav.innerHTML=escapeHtml(groupOf(name).name)+mark(name);
+    const side=root.querySelector('.phWhere [data-key="'+where+'"]');
+    if(side)side.innerHTML=VERSIONS.find(item=>item[0]===where)[1]+(waiting(where)?' <i>Not saved</i>':'');
+    root.adHtml=null;
+  }
+
+  async function refresh(){
+    loading=true;draw();
+    await Promise.all([SiteText.load(true).catch(()=>false),GakuseiDataService.loadOwnPhotos(true).catch(()=>false)]);
+    loading=false;draw();
+    PhotoStudio.sync();
+  }
+
+  /* ---------- actions ---------- */
+  async function setOpen(){
+    const next=!SiteText.photoOpen();
+    busy.add('open');say('open','');draw();
+    try{await SiteText.setOpen(next);say('open',next?'Students can change their photo now.':'Photo changes are now closed.')}
+    catch(error){say('open','Nothing was changed. '+reason(error),true)}
+    busy.delete('open');draw();
+  }
+  async function reset(id){
+    const item=GakuseiDataService.ownPhotoList().find(entry=>entry.id===id),name=(person(id)||{}).namaLatin||item&&item.name||id;
+    busy.add('reset|'+id);say('photos','');draw();
+    try{
+      await SiteBackend.admin('adminResetPhoto',{studentId:id});
+      GakuseiDataService.noteOwnPhoto(id,null);
+      say('photos',name+' uses the original photo again.');
+      PhotoStudio.refresh();
+    }catch(error){say('photos','The photo was not reset. '+reason(error),true)}
+    busy.delete('reset|'+id);draw();
+  }
+  async function saveText(name,values,words){
+    const side=where,kept=slot(name),note='text|'+kept;
+    busy.add(note);say(note,'');draw();
+    try{await SiteText.save(name,values,side);delete drafts[kept];say(note,words)}
+    catch(error){say(note,'Not saved. '+reason(error),true)}
+    busy.delete(note);draw();
+  }
+
+  function press(event){
+    const element=event.target.closest('[data-am]');
+    if(!element||element.disabled||element.dataset.am==='seek'||!AcademicPublicationControl.isAdmin())return;
+    const action=element.dataset.am,name=element.dataset.key||'',was=ask,form=element.closest('.phForm'),inside=form?form.dataset.group:'';
+    ask='';
+    if(action==='page'){page=name;const card=document.querySelector('.adminModalCard');if(PhoneApp.isPhone())card.scrollTop=0}
+    else if(action==='open')ask='open';
+    else if(action==='reset')ask='reset|'+name;
+    else if(action==='where')where=name;
+    else if(action==='group'){group=name;const editor=$('adPageText').querySelector('.phEditor');if(editor)editor.scrollTop=0}
+    else if(action==='fold')openGroup=openGroup===name?'':name;
+    else if(['add','drop','up'].includes(action)){
+      const list=draft(inside)[element.dataset.field],index=Number(element.dataset.index);
+      if(action==='add')list.push('');
+      else if(action==='drop')list.splice(index,1);
+      else if(index>0)list.splice(index-1,0,list.splice(index,1)[0]);
+      say('text|'+slot(inside),'');
+      draw();
+      if(action==='add'){const areas=$('adPageText').querySelectorAll('.phForm[data-group="'+inside+'"] li textarea');if(areas.length)areas[areas.length-1].focus()}
+      return;
+    }
+    else if(action==='restore')ask='restore|'+inside;
+    else if(action==='save'){saveText(inside,clean(inside,draft(inside)),'Saved. The '+where+' version shows the new wording now.');return}
+    else if(action==='yes'){
+      if(was==='open')setOpen();
+      else if(was.startsWith('reset|'))reset(was.slice(6));
+      else if(was.startsWith('restore|')){const target=was.slice(8);saveText(target,SiteText.originals(target,where),'The original '+where+' wording is back.')}
+    }
+    draw();
+  }
+  function type(event){
+    const element=event.target,form=element.closest('.phForm');
+    if(element.classList.contains('adFind')&&element.closest('#adPhotoHead')){query=element.value;ask='';put('adPhotoList',photosHtml());return}
+    if(element.dataset.am==='seek'){seek=element.value;ask='';draw();return}
+    if(!form||!element.dataset.field)return;
+    const values=draft(form.dataset.group),value=element.value.replace(/\s*\n\s*/g,' ');
+    if(element.dataset.index!==undefined)values[element.dataset.field][Number(element.dataset.index)]=value;
+    else values[element.dataset.field]=element.value;
+    if(element.tagName==='TEXTAREA')grow(element);
+    say('text|'+slot(form.dataset.group),'');
+    follow(form.dataset.group);
+  }
+  function open(view){
+    if(!view.amBound){
+      view.amBound=true;view.addEventListener('click',press);view.addEventListener('input',type);
+      /* the window became a phone screen or the other way round: only the layout follows */
+      window.matchMedia('(max-width: 768px)').addEventListener('change',()=>{if(AcademicPublicationControl.isAdmin())draw()});
+    }
+    page='desk';query='';seek='';ask='';openGroup='';group='home';
+    /* starts with the version of the screen in use */
+    where=SiteText.screen();
+    DeveloperDesk.open();
+    if(AcademicPublicationControl.isDeveloper()&&!AcademicPublicationControl.developer().connected)page='keys';
+    Object.keys(notes).forEach(item=>{notes[item]=null});
+    refresh();
+  }
+  function clear(){
+    DeveloperDesk.clear();
+    Object.keys(drafts).forEach(item=>delete drafts[item]);
+    ['adPhotoAccess','adPhotoHead','adPhotoList','adPageText'].forEach(id=>{const element=$(id);if(element){element.innerHTML='';element.adHtml=null}});
+  }
+  return{open,draw,refresh,clear};
+})();
+
+/* =========================================================
+   V195 — DEVELOPER: the passwords (fourth page of the admin window)
+   The PIN and both passwords are checked by Foto_dan_Teks.gs only.
+   Nothing about them, not even a hash, is kept in this file.
+   ========================================================= */
+const DeveloperDesk=(()=>{
+  const P=AcademicPublicationControl;
+  let busy='';
+  const field=(id,label,pin,auto)=>'<label for="'+id+'">'+label+'</label><input id="'+id+'" type="password" autocomplete="'+(auto||'new-password')+'"'+(pin?' inputmode="numeric" maxlength="8" class="keyPin"':' maxlength="64"')+'>';
+  const card=(kind,title,words,fields,label,off)=>'<form class="adCard phForm keyCard" data-key-form="'+kind+'" novalidate><h3>'+title+'</h3><p class="adText">'+words+'</p>'+
+    (off?'':fields+'<p class="adNote keyNote" role="status" hidden></p><div class="phBtns"><button type="button" class="adBtn is-quiet keyShow" aria-pressed="false">Show</button><button type="submit" class="adBtn is-gold">'+label+'</button></div>')+'</form>';
+  function html(){
+    const state=P.developer(),changed=formatAdminTimestamp(state.adminChanged);
+    return (state.connected?'':card('connect','Connect the Admin Features','Enter the current admin password once. From then on your PIN opens every admin feature.',field('keyNow','Current admin password',false,'off'),'Connect'))+
+      card('admin','Admin Password',!state.connected?'Connect the admin features first.':(changed?'Last changed '+escapeHtml(changed)+'.':'Still the original password.')+' A new password replaces the old one at once.',
+        field('keyNext','New password')+field('keyAgain','Repeat new password'),'Change Password',!state.connected)+
+      card('pin','Developer PIN',state.firstPin?'You are still using the first PIN. Please choose your own.':'Eight digits that only you know.',
+        field('pinNow','Current PIN',true,'off')+field('pinNext','New PIN',true)+field('pinAgain','Repeat new PIN',true),'Change PIN');
+  }
+  function draw(){
+    const page=$('adPageKeys');
+    if(page&&P.isDeveloper()&&!page.firstElementChild)page.innerHTML=html();
+  }
+  function say(kind,words,bad){
+    const form=$('adPageKeys').querySelector('[data-key-form="'+kind+'"]'),note=form&&form.querySelector('.keyNote');
+    if(!note)return;
+    note.hidden=!words;note.textContent=words;note.classList.toggle('is-bad',Boolean(bad));
+  }
+  function wait(kind,on){
+    busy=on?kind:'';
+    const page=$('adPageKeys');
+    page.querySelectorAll('button[type=submit]').forEach(button=>{button.disabled=on});
+    const button=page.querySelector('[data-key-form="'+kind+'"] button[type=submit]');
+    if(!button)return;
+    if(on){button.dataset.label=button.textContent;button.textContent='Checking…'}
+    else if(button.dataset.label)button.textContent=button.dataset.label;
+  }
+  const value=id=>$(id)?$(id).value:'';
+  /* what can be seen to be wrong without asking the server */
+  const CHECK={
+    connect:()=>value('keyNow')?'':'Enter the current admin password.',
+    admin:()=>value('keyNext').length<8?'The new password needs at least 8 characters.':value('keyNext')!==value('keyAgain')?'The two new passwords are not the same.':'',
+    pin:()=>!/^\d{8}$/.test(value('pinNow'))?'Enter your current 8-digit PIN.':!/^\d{8}$/.test(value('pinNext'))?'The new PIN needs exactly 8 digits.':value('pinNext')!==value('pinAgain')?'The two new PINs are not the same.':''
+  };
+  const SEND={
+    connect:async()=>{await SiteBackend.admin('developerConnect',{adminPassword:value('keyNow')});P.noteDeveloper({connected:true});return'Connected. Your PIN now opens every admin feature.'},
+    admin:async()=>{const answer=await SiteBackend.admin('developerSetAdminPassword',{next:value('keyNext')});P.noteDeveloper({adminChanged:answer.adminChanged});return'Changed. Give the new password to your administrators.'},
+    pin:async()=>{const answer=await SiteBackend.admin('developerSetPin',{pin:value('pinNow'),next:value('pinNext')});P.renewDeveloper(answer);return'Changed. Use the new PIN from now on.'}
+  };
+  async function submit(event){
+    const form=event.target.closest('[data-key-form]');
+    if(!form)return;
+    event.preventDefault();
+    if(busy||!P.isDeveloper())return;
+    const kind=form.dataset.keyForm,wrong=CHECK[kind]();
+    if(wrong){say(kind,wrong,true);return}
+    say(kind,'');wait(kind,true);
+    try{
+      const words=await SEND[kind]();
+      if(!P.isDeveloper())return;
+      wait(kind,false);
+      $('adPageKeys').innerHTML=html();
+      say(kind==='connect'?'admin':kind,words);
+      if(kind==='connect')AdminDesk.refresh(true);
+    }catch(error){
+      wait(kind,false);
+      say(kind,String(error&&error.message||error),true);
+    }
+  }
+  function press(event){
+    const button=event.target.closest('.keyShow');
+    if(!button)return;
+    const show=button.getAttribute('aria-pressed')!=='true';
+    button.setAttribute('aria-pressed',String(show));
+    button.textContent=show?'Hide':'Show';
+    button.closest('form').querySelectorAll('input').forEach(input=>{input.type=show?'text':'password'});
+  }
+  function type(event){
+    const input=event.target;
+    if(input.classList.contains('keyPin')){const digits=input.value.replace(/\D/g,'').slice(0,8);if(digits!==input.value)input.value=digits}
+    const form=input.closest('[data-key-form]');
+    if(form)say(form.dataset.keyForm,'');
+  }
+  function open(){
+    const page=$('adPageKeys');
+    if(!page.keyBound){page.keyBound=true;page.addEventListener('submit',submit);page.addEventListener('click',press);page.addEventListener('input',type)}
+    busy='';
+    page.innerHTML=P.isDeveloper()?html():'';
+  }
+  function clear(){const page=$('adPageKeys');if(page)page.innerHTML='';busy=''}
+  return{open,draw,clear};
+})();
+
+/* ---------- the login window: administrator or developer ---------- */
+let adminLoginRole='admin';
+function setAdminRole(role){
+  adminLoginRole=role==='developer'?'developer':'admin';
+  const developer=adminLoginRole==='developer',input=$('adminPasswordInput');
+  document.querySelectorAll('#adminRole [data-role]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.role===adminLoginRole)));
+  text('adminPasswordLabel',developer?'Developer PIN':'Admin password');
+  input.placeholder=developer?'8 digits':'Enter administrator password';
+  input.setAttribute('aria-label',developer?'Developer PIN, 8 digits':'Administrator password');
+  input.classList.toggle('keyPin',developer);
+  if(developer){input.setAttribute('inputmode','numeric');input.setAttribute('maxlength','8')}
+  else{input.removeAttribute('inputmode');input.removeAttribute('maxlength')}
+  input.value='';
+  resetPasswordVisibility('adminPasswordInput');
+  text('adminLoginMessage','');
+  text('adminModalTitle',developer?'Developer Login':'Admin Login');
+  text('adminModalSubtitle',developer?'For the developer of this site only.':'For administrators of Mahoutokoro only.');
+}
+document.addEventListener('input',event=>{
+  const input=event.target;
+  if(input.id!=='adminPasswordInput')return;
+  text('adminLoginMessage','');
+  if(adminLoginRole!=='developer')return;
+  const digits=input.value.replace(/\D/g,'').slice(0,8);
+  if(digits!==input.value)input.value=digits;
+});
+
+/* =========================================================
    ADMIN UI — Academic Record publication
    ========================================================= */
 function updateAdminAccessButton(){
   const item=$('generalAdminMenuItem');
   const title=$('generalAdminMenuTitle');
   const description=$('generalAdminMenuText');
-  const active=AcademicPublicationControl.isAdmin();
+  const active=AcademicPublicationControl.isAdmin(),developer=AcademicPublicationControl.isDeveloper();
 
   if(item){
     item.classList.toggle('is-authenticated',active);
-    item.setAttribute('aria-label',active?'Open administrator control':'Login as administrator');
+    item.setAttribute('aria-label',developer?'Open Developer':active?'Open Admin':'Login as Admin');
   }
-  if(title)title.textContent=active?'ADMIN CONTROL':'LOGIN AS ADMIN';
-  if(description)description.textContent=active
-    ?'Administrator mode active • manage Academic Records publication'
-    :'Restricted Academic Records publication control';
+  if(title)title.textContent=developer?'DEVELOPER':active?'ADMIN':'LOGIN AS ADMIN';
+  if(description)description.textContent=developer
+    ?'All admin features, site text and passwords'
+    :active?'Publish Academic Records and manage SOA'
+    :'For administrators and the developer';
   syncGeneralLogoutOption();
 }
 
 function openAdminFromGeneralMenu(){
   closeGeneralMenu();
-  openAdminPanel(AcademicPublicationControl.isAdmin());
+  openAdminPanel();
 }
 
 function formatAdminTimestamp(value){
-  if(!value)return 'NOT SET';
+  if(!value)return '';
   const date=new Date(value);
   if(Number.isNaN(date.getTime()))return String(value);
   try{return new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short'}).format(date)}catch(error){return date.toLocaleString()}
 }
 
+function normalizeAdminSOASemester(value){
+  const text=String(value==null?'':value).normalize('NFKC').toUpperCase().trim();
+  const match=text.match(/(\d{1,3})\s*A\s*\.?\s*R\s*\.?/);
+  return match?Number(match[1])+' A.R.':text;
+}
+
+function adminSOASemesterNumber(value){
+  const match=normalizeAdminSOASemester(value).match(/^(\d{1,3})\s+A\.R\.$/);
+  return match?Number(match[1]):-1;
+}
+
+/* =========================================================
+   V188 — ADMIN DESK
+   One place for the three things an administrator does:
+   publish a semester, open or close SOA, look after the requests.
+   Nothing waits for a Save button. What every student would notice
+   is asked once more on the spot; the small switches work at once.
+   ========================================================= */
+const AdminDesk=(()=>{
+  const FRESH_MS=60000,SETTLE_MS=600;
+  let catalog=null,catalogError='',settingsAt=0;
+  let accessError='',accessBusy='';
+  let recap=null,recapError='';
+  let loading=null,older=false,ask='';
+  let semester='CURRENT',tab='all',query='';
+  const want=new Map(),annulling=new Set();
+  let saving=false,timer=0;
+  const notes={};
+
+  const P=AcademicPublicationControl;
+  const numberOf=item=>Number(item&&item.semesterNumber);
+  const newest=()=>catalog&&catalog.length?catalog[0]:null;
+  const visible=number=>P.isPublished(number,newest()?numberOf(newest()):-1);
+  const wished=number=>want.has(number)?want.get(number):visible(number);
+  const labelOf=number=>{const item=(catalog||[]).find(entry=>numberOf(entry)===number);return item&&item.sheetName||number+' A.R.'};
+  const reason=error=>String(error&&error.message||error||'').trim();
+  const say=(card,text,bad)=>{notes[card]=text?{text,bad:Boolean(bad)}:null};
+  const count=(number,word)=>number+' '+word+(number===1?'':'s');
+
+  /* ---------- pieces ---------- */
+  const button=(action,label,look,extra)=>'<button type="button" class="adBtn'+(look?' is-'+look:'')+'" data-ad="'+action+'"'+(extra||'')+'>'+label+'</button>';
+  const noteHtml=card=>notes[card]?'<p class="adNote'+(notes[card].bad?' is-bad':'')+'">'+escapeHtml(notes[card].text)+'</p>':'';
+  const askHtml=(text,yes,look)=>'<div class="adAsk" role="group"><p>'+text+'</p><div>'+button('no','Not Now','quiet')+button('yes',yes,look||'gold')+'</div></div>';
+  const failHtml=text=>'<p class="adNote is-bad">'+escapeHtml(text)+'</p>'+button('refresh','Try Again','line');
+  const stateHtml=(on,text)=>'<p class="adState'+(on?' is-on':'')+'">'+text+'</p>';
+  const waitHtml=rows=>'<div class="adWait" aria-hidden="true">'+'<i></i>'.repeat(rows)+'</div>';
+
+  /* ---------- 1. Academic Records ---------- */
+  function recordsHtml(){
+    const title='<h3>Academic Records</h3>',item=newest();
+    if(!item)return title+(catalogError?failHtml(catalogError):waitHtml(3));
+    const number=numberOf(item),name=escapeHtml(labelOf(number)),on=visible(number),busy=want.has(number);
+    const rest=catalog.slice(1),hidden=rest.filter(entry=>!wished(numberOf(entry)));
+    const told=!rest.length?'':!hidden.length?'All visible':hidden.length===rest.length?'All hidden'
+      :hidden.length<4?hidden.map(entry=>escapeHtml(labelOf(numberOf(entry)))).join(', ')+' hidden':hidden.length+' of '+rest.length+' hidden';
+    let html=title+'<div class="adNow"><strong>'+name+'</strong><span>Newest semester</span></div>'+
+      stateHtml(on,on?'Visible to students':'Hidden from students');
+    if(busy)html+='<button type="button" class="adBtn is-line" disabled>'+(want.get(number)?'Publishing…':'Hiding…')+'</button>';
+    else if(ask==='newest')html+=on?askHtml('Hide '+name+' from every student?','Yes, Hide','red'):askHtml('Show '+name+' records to every student?','Yes, Publish');
+    else html+=on?button('newest','Hide '+name,'line'):button('newest','Publish '+name,'gold');
+    html+=noteHtml('records');
+    if(rest.length){
+      html+='<button type="button" class="adMore" data-ad="older" aria-expanded="'+older+'" aria-controls="adOlder"><span>Older semesters</span><em>'+told+'</em></button>';
+      if(older)html+='<div id="adOlder" class="adOlder"><div class="adChips">'+rest.map(entry=>{
+          const n=numberOf(entry),shown=wished(n);
+          return '<button type="button" class="adChip'+(want.has(n)?' is-busy':'')+'" role="switch" aria-checked="'+shown+'" data-ad="one" data-key="'+n+'" title="'+(shown?'Visible to students':'Hidden from students')+'"><span>'+escapeHtml(labelOf(n))+'</span><i aria-hidden="true"></i></button>';
+        }).join('')+'</div>'+
+        (ask==='showall'?askHtml('Show all '+rest.length+' older semesters?','Yes, Show All')
+          :ask==='hideall'?askHtml('Hide all '+rest.length+' older semesters from every student?','Yes, Hide All','red')
+          :'<div class="adPair">'+button('showall','Show All','quiet',hidden.length?'':' disabled')+button('hideall','Hide All','quiet',hidden.length===rest.length?' disabled':'')+'</div>')+'</div>';
+    }
+    return html;
+  }
+
+  /* ---------- 2. SOA open / closed ---------- */
+  function accessHtml(){
+    const state=SOAAccessControl.getState(),title='<h3>SOA Access</h3>';
+    if(accessError&&!accessBusy)return title+failHtml(accessError);
+    if(!state.loaded)return title+waitHtml(2);
+    const on=Boolean(state.enabled);
+    return title+stateHtml(on,on?'Open':'Closed')+
+      '<p class="adText">'+(on?'Students who are logged in can apply for SOA.':'Students cannot send new SOA requests.')+'</p>'+
+      (accessBusy?'<button type="button" class="adBtn is-line" disabled>'+accessBusy+'</button>'
+        :ask==='access'?(on?askHtml('Close SOA? New requests will be refused.','Yes, Close','red'):askHtml('Open SOA for every eligible student?','Yes, Open'))
+        :on?button('access','Close SOA','line'):button('access','Open SOA','gold'))+
+      noteHtml('access');
+  }
+
+  /* ---------- 3. the requests ---------- */
+  const passed=row=>String(row&&row.status||'').toUpperCase()==='PASSED';
+  const keyOf=row=>[row.studentId,row.submittedSemester,row.soaSemester,row.subject].map(value=>String(value==null?'':value)).join('|');
+  const currentSemester=()=>normalizeAdminSOASemester(recap&&recap.currentSemester||'');
+  function rowsOfSemester(){
+    const rows=recap&&Array.isArray(recap.rows)?recap.rows:[];
+    if(semester==='ALL')return rows.slice();
+    const wanted=semester==='CURRENT'?currentSemester():semester;
+    return rows.filter(row=>normalizeAdminSOASemester(row&&row.submittedSemester)===wanted);
+  }
+  function shownRows(){
+    const words=query.normalize('NFKC').toLowerCase().trim();
+    const rows=rowsOfSemester().filter(row=>tab==='all'||passed(row)===(tab==='passed'))
+      .filter(row=>!words||[row.name,row.studentId,row.subject].some(value=>String(value||'').normalize('NFKC').toLowerCase().includes(words)));
+    /* the ones that still need a look come first */
+    return rows.filter(row=>!passed(row)).concat(rows.filter(passed));
+  }
+  function requestsHeadHtml(){
+    const title='<h3>SOA Requests</h3>';
+    if(!recap)return title;
+    const now=currentSemester(),rows=rowsOfSemester(),done=rows.filter(passed).length;
+    const others=Array.from(new Set((recap.availableSemesters||[]).map(normalizeAdminSOASemester).filter(name=>name&&name!==now))).sort((a,b)=>adminSOASemesterNumber(b)-adminSOASemesterNumber(a));
+    if(semester!=='CURRENT'&&semester!=='ALL'&&!others.includes(semester))semester='CURRENT';
+    const option=(value,label)=>'<option value="'+escapeHtml(value)+'"'+(value===semester?' selected':'')+'>'+escapeHtml(label)+'</option>';
+    const tabs=[['all','All',rows.length],['waiting','Waiting',rows.length-done],['passed','Passed',done]];
+    return '<div class="adHead">'+title+'<label class="adPick"><span>Applied in</span><select data-ad-field="semester">'+option('CURRENT',(now||'Current semester')+(now?' (current)':''))+others.map(name=>option(name,name)).join('')+option('ALL','All semesters')+'</select></label></div>'+
+      '<div class="adBarRow"><div class="adTabs" role="group" aria-label="Status">'+tabs.map(([key,label,total])=>'<button type="button" data-ad="tab" data-key="'+key+'" aria-pressed="'+(tab===key)+'">'+label+' <b>'+total+'</b></button>').join('')+'</div>'+
+      (rows.length>5||query?'<input type="search" class="adFind" data-ad-field="query" placeholder="Find a name, ID or subject" aria-label="Find a name, ID or subject" autocomplete="off">':'')+'</div>';
+  }
+  function faceHtml(row){
+    const id=String(row.studentId||'').replace(/\s+/g,'').toUpperCase(),known=GakuseiRoster.rows()||[];
+    const person=known.find(entry=>String(entry.nomorId||'').replace(/\s+/g,'').toUpperCase()===id);
+    const letter=escapeHtml(String(row.name||'?').trim().charAt(0)||'?');
+    return '<span class="adFace'+(person?' dorm-'+PhoneApp.houseOf(person):'')+'" aria-hidden="true"><b>'+letter+'</b>'+(person?gradImage(PhoneApp.sized(person.photoUrls||[],120),''):'')+'</span>';
+  }
+  function rowHtml(row){
+    const key=keyOf(row),ok=passed(row),mark=value=>escapeHtml(String(value==null||value===''?'-':value));
+    const before=mark(row.originalMark),after=mark(row.currentMark),moved=after!=='-'&&after!==before;
+    const name=escapeHtml(row.name||'-'),id=String(row.studentId||'').trim();
+    const subject=escapeHtml(phoneTitle(row.subject||'-')),asking=ask==='annul|'+key;
+    return '<li class="adRow'+(ok?' is-passed':'')+(asking?' is-ask':'')+'">'+faceHtml(row)+
+      '<div class="adWho">'+(id?'<button type="button" data-open-student="'+escapeHtml(id)+'" title="Open student record">'+name+'</button>':'<strong>'+name+'</strong>')+'<em>'+escapeHtml(id||'-')+'</em></div>'+
+      '<div class="adWhat"><strong>'+subject+'</strong><em>SOA for '+escapeHtml(row.soaSemester||'-')+(semester==='ALL'?', applied in '+escapeHtml(row.submittedSemester||'-'):'')+'</em></div>'+
+      '<div class="adMark"><strong>'+(moved?before+' <i>to</i> '+after:before)+'</strong><em>'+(ok?'Passed':'Waiting')+'</em></div>'+
+      '<div class="adDo">'+(ok?'':annulling.has(key)?'<span>Annulling…</span>':asking?'':button('annul','Annul','thin',' data-key="'+escapeHtml(key)+'" aria-label="Annul the SOA request of '+name+' for '+subject+'"'))+'</div>'+
+      (asking?askHtml('Annul this request? The student will have to apply again.','Yes, Annul','red'):'')+'</li>';
+  }
+  function requestsListHtml(){
+    if(!recap)return recapError?failHtml(recapError):waitHtml(5);
+    const rows=shownRows(),top=noteHtml('requests')+(recapError?failHtml(recapError):'');
+    if(rows.length)return top+'<ol class="adRows">'+rows.map(rowHtml).join('')+'</ol>';
+    return top+'<p class="adEmpty">'+(query?'Nothing matches “'+escapeHtml(query)+'”.':tab==='passed'?'No request has passed yet.':tab==='waiting'?'No request is waiting.':'Nobody has applied for SOA in this semester.')+'</p>';
+  }
+
+  /* ---------- drawing ---------- */
+  function put(id,html){
+    const element=$(id);
+    if(!element||element.adHtml===html)return;
+    const active=element.contains(document.activeElement)?document.activeElement:null;
+    const back=active?[active.dataset.ad||'',active.dataset.key||'',active.dataset.adField||'']:null;
+    element.adHtml=html;
+    element.innerHTML=html;
+    if(id==='adRequestsHead'){const find=element.querySelector('.adFind');if(find)find.value=query}
+    if(id==='adRequestsList')bindGradImages(element);
+    if(!back)return;
+    const all=Array.from(element.querySelectorAll('[data-ad],[data-ad-field]'));
+    const next=element.querySelector('.adAsk button')||all.find(item=>(item.dataset.ad||'')===back[0]&&(item.dataset.key||'')===back[1]&&(item.dataset.adField||'')===back[2])||all[0];
+    if(next)next.focus({preventScroll:true});
+  }
+  function isShown(){
+    const modal=$('adminModal');
+    return P.isAdmin()&&modal&&!modal.classList.contains('hidden');
+  }
+  function draw(){
+    drawBar();
+    if(!isShown())return;
+    const offline=P.getStorageMode()!=='GLOBAL REMOTE MODE'&&settingsAt>0,warn=$('adWarn'),changed=formatAdminTimestamp(P.getSettings().updatedAt);
+    warn.hidden=!offline;
+    warn.textContent=!offline?'':P.getStorageMode()==='LOCAL TEST MODE'?'No server is set up, so changes stay in this browser only.':'The server cannot be reached. What you see may be out of date, and changes cannot be saved until it answers.';
+    text('adminModalSubtitle',changed?'Records last changed '+changed:'');
+    const refreshButton=$('adRefresh');
+    refreshButton.disabled=Boolean(loading);
+    refreshButton.textContent=loading?'Refreshing…':'Refresh';
+    put('adRecords',recordsHtml());
+    put('adAccess',accessHtml());
+    put('adRequestsHead',requestsHeadHtml());
+    put('adRequestsList',requestsListHtml());
+    AdminMore.draw();
+  }
+
+  /* one sentence for the home page and the phone's Account screen */
+  function summary(){
+    if(!P.isAdmin())return '';
+    const item=newest(),state=SOAAccessControl.getState(),parts=[];
+    if(item)parts.push(escapeHtml(labelOf(numberOf(item)))+(visible(numberOf(item))?' is visible to students.':' is still hidden from students.'));
+    if(state.loaded){
+      const waiting=recap?(recap.rows||[]).filter(row=>!passed(row)&&normalizeAdminSOASemester(row.submittedSemester)===currentSemester()).length:0;
+      parts.push('SOA is '+(state.enabled?'open':'closed')+(waiting?', '+count(waiting,'request')+' waiting.':'.'));
+    }
+    return parts.join(' ');
+  }
+  function drawBar(){
+    const panel=$('adminHomePanel'),words=summary();
+    if(panel&&!panel.classList.contains('hidden'))$('adminHomeText').innerHTML=words||'Checking the latest settings…';
+    if(P.isAdmin())PhoneApp.renderAccount();
+  }
+
+  /* ---------- reading ---------- */
+  async function readSettings(){await P.reload();settingsAt=Date.now()}
+  async function readSemesters(force){
+    try{
+      await Promise.all([readSettings(),GakuseiDataService.getDetectedAcademicSheets(Boolean(force))]);
+      catalog=(await P.getCatalog(false)).slice().sort((a,b)=>numberOf(b)-numberOf(a));
+      catalogError=catalog.length?'':'No A.R. semester was found in the Google Sheet.';
+    }catch(error){
+      if(!catalog)catalogError='The semesters could not be read from Google Sheets.';
+      else say('records','The semesters could not be refreshed.',true);
+    }
+    draw();
+  }
+  async function readAccess(){
+    try{await SOAAccessControl.refresh(true);accessError=''}
+    catch(error){accessError='SOA status could not be loaded. '+reason(error)}
+    draw();
+  }
+  async function readRecap(){
+    try{recap=await AdminSOAApplications.getRecap();recapError=''}
+    catch(error){recapError='The requests could not be loaded. '+reason(error)}
+    draw();
+  }
+  function refresh(force){
+    if(!P.isAdmin())return Promise.resolve();
+    if(isShown()&&force==='all')AdminMore.refresh();
+    if(!loading){
+      loading=Promise.all([readSemesters(Boolean(force)),readAccess(),readRecap(),GakuseiRoster.load().then(draw)]).finally(()=>{loading=null;draw()});
+      draw();
+    }
+    return loading;
+  }
+  /* the home page only needs the newest semester */
+  async function refreshBar(){
+    drawBar();
+    if(catalog||loading||!P.isAdmin())return;
+    try{
+      await P.ready();
+      await GakuseiDataService.getDetectedAcademicSheets(false);
+      catalog=(await P.getCatalog(false)).slice().sort((a,b)=>numberOf(b)-numberOf(a));
+    }catch(error){}
+    drawBar();
+  }
+
+  /* ---------- changing what students can see ---------- */
+  function setVisible(changes,wait){
+    changes.forEach((value,number)=>{if(visible(number)===value&&!saving)want.delete(number);else want.set(number,value)});
+    say('records','');
+    clearTimeout(timer);
+    timer=setTimeout(save,wait||0);
+    draw();
+  }
+  async function save(){
+    if(saving||!want.size)return;
+    saving=true;
+    while(want.size){
+      const batch=new Map(want);
+      try{
+        /* start from what is on the server now, so nobody else's change is undone */
+        if(P.getStorageMode()==='OFFLINE FALLBACK'||Date.now()-settingsAt>FRESH_MS)await readSettings();
+        if(P.getStorageMode()==='OFFLINE FALLBACK')throw new Error('The server cannot be reached.');
+        const map=Object.assign({},P.getSettings().semesters);
+        catalog.forEach(item=>{map[String(numberOf(item))]=visible(numberOf(item))});
+        batch.forEach((value,number)=>{map[String(number)]=value});
+        await P.save(map);
+        settingsAt=Date.now();
+        batch.forEach((value,number)=>{if(want.get(number)===value)want.delete(number)});
+        const [[number,value]]=batch;
+        say('records',batch.size===1?labelOf(number)+(value?' is now visible to students.':' is now hidden from students.'):batch.size+' semesters were updated.');
+        if(currentStudentId)fetchStudent(currentStudentId,true);
+      }catch(error){
+        want.clear();
+        say('records','Nothing was changed. '+reason(error),true);
+      }
+      draw();
+    }
+    saving=false;
+    draw();
+  }
+
+  async function switchAccess(){
+    const next=!SOAAccessControl.getState().enabled;
+    accessBusy=next?'Opening…':'Closing…';
+    say('access','');
+    draw();
+    try{
+      await SOAAccessControl.setEnabled(next);
+      say('access',next?'SOA is now open.':'SOA is now closed.');
+      syncStudentAuthUi();
+      if(currentStudentId&&StudentPortalAuth.matchesStudent(currentStudentId))fetchStudent(currentStudentId,true);
+    }catch(error){
+      say('access','Nothing was changed. '+reason(error),true);
+    }
+    accessBusy='';
+    draw();
+  }
+
+  async function annul(key){
+    const row=(recap&&recap.rows||[]).find(entry=>keyOf(entry)===key);
+    if(!row||passed(row)||annulling.has(key))return;
+    annulling.add(key);
+    say('requests','');
+    draw();
+    try{
+      await AdminSOAApplications.annul(row);
+      recap.rows=recap.rows.filter(entry=>keyOf(entry)!==key);
+      say('requests','The request of '+(row.name||row.studentId)+' for '+phoneTitle(row.subject||'-')+' was annulled.');
+      if(StudentPortalAuth.isAuthenticated()&&StudentPortalAuth.matchesStudent(row.studentId)){
+        StudentPortalAuth.unmarkSubmitted(row.soaSemester,row.subject);
+        try{await StudentPortalAuth.refreshApplications(true)}catch(error){}
+        if(currentStudentId&&StudentPortalAuth.matchesStudent(currentStudentId))fetchStudent(currentStudentId,true);
+      }
+      annulling.delete(key);
+      draw();
+      await readRecap();
+    }catch(error){
+      annulling.delete(key);
+      say('requests','The request was not annulled. '+reason(error),true);
+      draw();
+    }
+  }
+
+  /* ---------- taps ---------- */
+  function press(event){
+    const element=event.target.closest('[data-ad]');
+    if(!element||element.disabled||!P.isAdmin())return;
+    const action=element.dataset.ad,key=element.dataset.key||'',was=ask;
+    if(action!=='tab')ask='';
+    if(action==='refresh')refresh(true);
+    else if(action==='older')older=!older;
+    else if(action==='tab')tab=key;
+    else if(action==='one'){const number=Number(key);setVisible(new Map([[number,!wished(number)]]),SETTLE_MS)}
+    else if(action==='annul')ask='annul|'+key;
+    else if(['newest','access','showall','hideall'].includes(action))ask=action;
+    else if(action==='yes'){
+      if(was==='newest'){const number=numberOf(newest());setVisible(new Map([[number,!visible(number)]]))}
+      else if(was==='access')switchAccess();
+      else if(was==='showall'||was==='hideall')setVisible(new Map(catalog.slice(1).map(item=>[numberOf(item),was==='showall'])));
+      else if(was.startsWith('annul|'))annul(was.slice(6));
+    }
+    draw();
+  }
+  function bind(){
+    const view=$('adminControlView');
+    if(!view||view.adBound)return;
+    view.adBound=true;
+    view.addEventListener('click',press);
+    view.addEventListener('change',event=>{
+      if(event.target.dataset.adField!=='semester')return;
+      semester=event.target.value;ask='';say('requests','');draw();
+    });
+    view.addEventListener('input',event=>{
+      if(event.target.dataset.adField!=='query')return;
+      query=event.target.value;ask='';
+      put('adRequestsList',requestsListHtml());
+    });
+  }
+
+  function open(){
+    bind();
+    ask='';older=false;query='';tab='all';semester='CURRENT';
+    Object.keys(notes).forEach(key=>{notes[key]=null});
+    AdminMore.open($('adminControlView'));
+    draw();
+    return refresh(true);
+  }
+  /* after logging out nothing of the last session stays on the page */
+  function clear(){
+    clearTimeout(timer);
+    want.clear();annulling.clear();
+    AdminMore.clear();
+    recap=null;recapError='';accessError='';ask='';
+    ['adRecords','adAccess','adRequestsHead','adRequestsList'].forEach(id=>{const element=$(id);if(element){element.innerHTML='';element.adHtml=null}});
+  }
+
+  return{open,draw,refresh,refreshBar,clear,summary};
+})();
+
+/* SOAAccessControl calls this whenever the open/closed state was read */
+function syncAdminSOAAccessUi(){AdminDesk.draw()}
+
 function syncAdminHomePanel(){
   updateAdminAccessButton();
   const panel=$('adminHomePanel');
   if(!panel)return;
-  const show=AcademicPublicationControl.isAdmin()&&document.body.classList.contains('front-mode');
+  /* phones have it on the Account screen */
+  const show=AcademicPublicationControl.isAdmin()&&document.body.classList.contains('front-mode')&&!PhoneApp.isPhone();
   panel.classList.toggle('hidden',!show);
-  if(!show)return;
-  refreshAdminHomeSummary(false);
+  const name=AcademicPublicationControl.isDeveloper()?'Developer':'Admin';
+  panel.querySelector('h2').textContent=name;
+  panel.querySelector('.adBtn.is-gold').textContent='Open '+name;
+  if(AcademicPublicationControl.isAdmin())AdminDesk.refreshBar();
 }
 
-async function refreshAdminHomeSummary(force){
-  if(!AcademicPublicationControl.isAdmin())return;
-  try{
-    await AcademicPublicationControl.ready();
-    const catalog=await AcademicPublicationControl.getCatalog(Boolean(force));
-    const latest=catalog.length?catalog[catalog.length-1]:null;
-    const settings=AcademicPublicationControl.getSettings();
-    const latestNumber=latest?Number(latest.semesterNumber):-1;
-    const published=latest?AcademicPublicationControl.isPublished(latestNumber,latestNumber):false;
-    const explicit=latest?AcademicPublicationControl.hasExplicitDecision(latestNumber):false;
-
-    text('adminNewestSemester',latest?latest.sheetName:'NOT DETECTED');
-    text('adminNewestState',latest?(published?'PUBLISHED':explicit?'UNPUBLISHED':'LOCKED • AWAITING ADMIN'):'—');
-    text('adminSettingsUpdated',settings.updatedAt?formatAdminTimestamp(settings.updatedAt):'NOT CONFIGURED');
-    text('adminStorageMode',AcademicPublicationControl.getStorageMode());
-
-    const button=$('adminQuickPublishButton');
-    if(button&&latest){
-      button.disabled=false;
-      button.textContent=published?'UNPUBLISH NEWEST ACADEMIC RECORDS':'PUBLISH NEWEST ACADEMIC RECORDS';
-      button.classList.toggle('is-unpublish',published);
-    }else if(button){
-      button.disabled=true;
-      button.textContent='NO ACADEMIC RECORD DETECTED';
-    }
-  }catch(error){
-    text('adminNewestSemester','DETECTION ERROR');
-    text('adminNewestState','CHECK CONNECTION');
-  }
-}
-
-function openAdminPanel(openControlDirectly){
+function openAdminPanel(){
   const modal=$('adminModal');
   if(!modal)return;
   modal.classList.remove('hidden');
   document.body.classList.add('admin-modal-open');
   updateAdminAccessButton();
+  if(AcademicPublicationControl.isAdmin()){showAdminControlView();return}
 
-  if(AcademicPublicationControl.isAdmin()){
-    showAdminControlView(Boolean(openControlDirectly));
-  }else{
-    $('adminLoginView').classList.remove('hidden');
-    $('adminControlView').classList.add('hidden');
-    text('adminLoginMessage','');
-    const input=$('adminPasswordInput');
-    resetPasswordVisibility('adminPasswordInput');
-    if(input){input.value='';setTimeout(()=>input.focus(),60)}
-  }
+  setAdminView(false);
+  text('adminLoginMessage','');
+  const input=$('adminPasswordInput');
+  resetPasswordVisibility('adminPasswordInput');
+  if(input){input.value='';setTimeout(()=>input.focus(),60)}
 }
 
 function closeAdminPanel(){
@@ -12380,20 +13752,30 @@ function closeAdminPanel(){
   document.body.classList.remove('admin-modal-open');
 }
 
+function setAdminView(signedIn){
+  $('adminModal').classList.toggle('is-login',!signedIn);
+  $('adminLoginView').classList.toggle('hidden',signedIn);
+  $('adminControlView').classList.toggle('hidden',!signedIn);
+  if(signedIn)text('adminModalTitle',AcademicPublicationControl.isDeveloper()?'Developer':'Admin');
+  else setAdminRole('admin');
+}
+
 async function adminLogin(event){
   if(event)event.preventDefault();
   const input=$('adminPasswordInput');
   const button=$('adminLoginButton');
   const message=$('adminLoginMessage');
   const password=input?input.value:'';
+  const developer=adminLoginRole==='developer';
+  if(developer&&!/^\d{8}$/.test(password)){if(message)message.textContent='Enter all 8 digits of the PIN.';return false}
   if(!password){if(message)message.textContent='Enter the administrator password.';return false}
-  if(button){button.disabled=true;button.textContent='VERIFYING...'}
+  if(button){button.disabled=true;button.textContent='CHECKING…'}
   try{
-    await AcademicPublicationControl.login(password);
+    await (developer?AcademicPublicationControl.developerLogin(password):AcademicPublicationControl.login(password));
     if(message)message.textContent='';
-    updateAdminAccessButton();
+    if(input)input.value='';
+    showAdminControlView();
     syncAdminHomePanel();
-    await showAdminControlView(true);
   }catch(error){
     if(message)message.textContent=error.message||'Administrator login failed.';
   }finally{
@@ -12403,362 +13785,20 @@ async function adminLogin(event){
 }
 
 function adminLogout(){
+  const developer=AcademicPublicationControl.isDeveloper();
   AcademicPublicationControl.logout();
+  AdminDesk.clear();
   updateAdminAccessButton();
   closeAdminPanel();
   const panel=$('adminHomePanel');
   if(panel)panel.classList.add('hidden');
-  setStatus('Administrator session ended.');
+  setStatus(developer?'Developer session ended.':'Administrator session ended.');
 }
 
-function syncAdminSOAAccessUi(){
-  const state=SOAAccessControl.getState();
-  const stateEl=$('adminSOAAccessState');
-  const textEl=$('adminSOAAccessText');
-  const button=$('adminSOAAccessButton');
-  if(!stateEl||!textEl||!button)return;
-
-  if(!state.loaded){
-    stateEl.textContent='CHECKING...';
-    stateEl.className='adminSOAAccessState';
-    textEl.textContent='Checking global SOA access...';
-    button.textContent='CHECKING...';
-    button.disabled=true;
-    button.classList.remove('is-close','is-open');
-    return;
-  }
-
-  stateEl.textContent=state.enabled?'OPEN':'CLOSED';
-  stateEl.className='adminSOAAccessState '+(state.enabled?'is-open':'is-closed');
-  textEl.textContent=state.enabled
-    ?'Logged-in Gakusei can press APPLY SOA on eligible records.'
-    :'APPLY SOA is globally locked. Eligible buttons remain visible but cannot be pressed.';
-  button.disabled=false;
-  button.textContent=state.enabled?'CLOSE APPLY SOA ACCESS':'OPEN APPLY SOA ACCESS';
-  button.classList.toggle('is-close',state.enabled);
-  button.classList.toggle('is-open',!state.enabled);
-}
-
-async function refreshAdminSOAAccess(force){
-  syncAdminSOAAccessUi();
-  try{
-    await SOAAccessControl.refresh(Boolean(force));
-    syncAdminSOAAccessUi();
-  }catch(error){
-    const stateEl=$('adminSOAAccessState');
-    const textEl=$('adminSOAAccessText');
-    const button=$('adminSOAAccessButton');
-    if(stateEl){stateEl.textContent='CONNECTION ERROR';stateEl.className='adminSOAAccessState is-error'}
-    if(textEl)textEl.textContent=error&&error.message?error.message:'SOA access status could not be loaded.';
-    if(button)button.disabled=true;
-  }
-}
-
-async function toggleAdminSOAAccess(){
+function showAdminControlView(){
   if(!AcademicPublicationControl.isAdmin())return;
-  const button=$('adminSOAAccessButton');
-  if(button)button.disabled=true;
-  try{
-    const state=SOAAccessControl.getState();
-    const next=!Boolean(state.enabled);
-    const approved=window.confirm(next
-      ?'OPEN APPLY SOA ACCESS?\n\nLogged-in Gakusei will be able to submit eligible SOA requests.'
-      :'CLOSE APPLY SOA ACCESS?\n\nAPPLY SOA buttons will be locked and the backend will reject new SOA submissions.');
-    if(!approved){syncAdminSOAAccessUi();return}
-    await SOAAccessControl.setEnabled(next);
-    syncAdminSOAAccessUi();
-    syncStudentAuthUi();
-    setStatus(next?'APPLY SOA access is now OPEN.':'APPLY SOA access is now CLOSED.');
-    if(currentStudentId&&StudentPortalAuth.matchesStudent(currentStudentId))fetchStudent(currentStudentId,true);
-  }catch(error){
-    setStatus('SOA access control error: '+(error&&error.message?error.message:error));
-    await refreshAdminSOAAccess(true);
-  }finally{if(button&&!button.disabled){}else syncAdminSOAAccessUi()}
-}
-
-let adminSOARecapData=null;
-let adminSOARecapFilterValue='CURRENT';
-
-function normalizeAdminSOASemester(value){
-  const text=String(value==null?'':value).normalize('NFKC').toUpperCase().trim();
-  const match=text.match(/(\d{1,3})\s*A\s*\.?\s*R\s*\.?/);
-  return match?Number(match[1])+' A.R.':text;
-}
-
-function adminSOASemesterNumber(value){
-  const normalized=normalizeAdminSOASemester(value);
-  const match=normalized.match(/^(\d{1,3})\s+A\.R\.$/);
-  return match?Number(match[1]):-1;
-}
-
-function buildAdminSOAFilterOptions(result){
-  const select=$('adminSOARecapFilter');
-  if(!select)return;
-  const current=normalizeAdminSOASemester(result&&result.currentSemester||'');
-  const semesters=Array.isArray(result&&result.availableSemesters)?result.availableSemesters.slice():[];
-  const normalized=Array.from(new Set(semesters.map(normalizeAdminSOASemester).filter(Boolean)))
-    .sort((a,b)=>adminSOASemesterNumber(b)-adminSOASemesterNumber(a));
-  const previous=adminSOARecapFilterValue;
-  select.innerHTML='';
-
-  const currentOption=document.createElement('option');
-  currentOption.value='CURRENT';
-  currentOption.textContent='CURRENT — '+(current||'NOT DETECTED');
-  select.appendChild(currentOption);
-
-  normalized.filter(item=>item!==current).forEach(semester=>{
-    const option=document.createElement('option');
-    option.value=semester;
-    option.textContent=semester;
-    select.appendChild(option);
-  });
-
-  const all=document.createElement('option');
-  all.value='ALL';all.textContent='ALL SEMESTERS';select.appendChild(all);
-
-  const valid=Array.from(select.options).some(option=>option.value===previous);
-  adminSOARecapFilterValue=valid?previous:'CURRENT';
-  select.value=adminSOARecapFilterValue;
-}
-
-function filteredAdminSOARows(){
-  const result=adminSOARecapData||{};
-  const rows=Array.isArray(result.rows)?result.rows:[];
-  if(adminSOARecapFilterValue==='ALL')return rows.slice();
-  const semester=adminSOARecapFilterValue==='CURRENT'
-    ?normalizeAdminSOASemester(result.currentSemester||'')
-    :normalizeAdminSOASemester(adminSOARecapFilterValue);
-  return rows.filter(row=>normalizeAdminSOASemester(row&&row.submittedSemester)===semester);
-}
-
-function renderAdminSOARecapRows(){
-  const content=$('adminSOARecapContent');
-  const count=$('adminSOARecapCount');
-  const current=$('adminSOARecapCurrent');
-  if(!content)return;
-  const result=adminSOARecapData||{};
-  const rows=filteredAdminSOARows();
-  if(current)current.textContent='CURRENT: '+String(result.currentSemester||'—');
-  if(count)count.textContent=rows.length+' APPLICATION'+(rows.length===1?'':'S');
-
-  if(!rows.length){
-    content.innerHTML='<div class="adminSOARecapEmpty">No SOA application is recorded for this filter.</div>';
-    return;
-  }
-
-  content.innerHTML='<div class="adminSOARecapTableWrap"><table class="adminSOARecapTable">'+
-    '<thead><tr><th>GAKUSEI</th><th>ID</th><th>APPLIED IN</th><th>SOA SEMESTER</th><th>ORIGINAL</th><th>CURRENT</th><th>SUBJECT</th><th>STATUS / ACTION</th></tr></thead><tbody>'+
-    rows.map((row,index)=>{
-      const passed=String(row&&row.status||'').toUpperCase()==='PASSED';
-      const mark=String(row&&row.currentMark||'-');
-      return '<tr class="'+(passed?'is-passed':'is-active')+'">'+
-        '<td>'+recapStudentLink(row.studentId,row.name)+'</td>'+
-        '<td data-label="Gakusei ID">'+escapeHtml(row.studentId||'-')+'</td>'+
-        '<td data-label="Applied in">'+escapeHtml(row.submittedSemester||'-')+'</td>'+
-        '<td data-label="SOA semester">'+escapeHtml(row.soaSemester||'-')+'</td>'+
-        '<td data-label="Original mark"><span class="adminSOAMark">'+escapeHtml(row.originalMark||'-')+'</span></td>'+
-        '<td data-label="Current mark"><span class="adminSOACurrentMark">'+escapeHtml(mark)+'</span></td>'+
-        '<td data-label="Subject">'+escapeHtml(row.subject||'-')+'</td>'+
-        '<td>'+(passed
-          ?'<div class="adminSOAPassedText">PASSED SOA. MARK UPGRADED TO '+escapeHtml(mark)+'</div>'
-          :'<button class="adminSOAAnnulButton" type="button" data-soa-visible-index="'+index+'">ANNUL</button>')+'</td>'+
-      '</tr>';
-    }).join('')+'</tbody></table></div>';
-
-  content.querySelectorAll('[data-soa-visible-index]').forEach(button=>{
-    button.addEventListener('click',()=>{
-      const index=Number(button.getAttribute('data-soa-visible-index'));
-      const item=rows[index];
-      if(item)adminAnnulSOAApplication(item,button);
-    });
-  });
-}
-
-function changeAdminSOARecapFilter(){
-  const select=$('adminSOARecapFilter');
-  adminSOARecapFilterValue=select?String(select.value||'CURRENT'):'CURRENT';
-  renderAdminSOARecapRows();
-}
-
-function renderAdminSOARecap(result){
-  adminSOARecapData=result||{rows:[]};
-  buildAdminSOAFilterOptions(adminSOARecapData);
-  const message=$('adminSOARecapMessage');if(message)message.textContent='';
-  renderAdminSOARecapRows();
-}
-
-async function refreshAdminSOARecap(force){
-  if(!AcademicPublicationControl.isAdmin())return;
-  const content=$('adminSOARecapContent');
-  const message=$('adminSOARecapMessage');
-  const refreshButton=$('adminSOARecapRefresh');
-  if(content&&force)content.innerHTML='<div class="adminSOARecapLoading">Checking current and historical SOA applications...</div>';
-  if(message)message.textContent='';
-  if(refreshButton)refreshButton.disabled=true;
-  try{
-    const result=await AdminSOAApplications.getRecap();
-    renderAdminSOARecap(result);
-  }catch(error){
-    if(content)content.innerHTML='<div class="adminSOARecapLoading is-error">'+escapeHtml(error&&error.message?error.message:error)+'</div>';
-  }finally{if(refreshButton)refreshButton.disabled=false}
-}
-
-async function adminAnnulSOAApplication(item,button){
-  if(!AcademicPublicationControl.isAdmin()||!item)return;
-  if(String(item.status||'').toUpperCase()==='PASSED'){
-    const message=$('adminSOARecapMessage');
-    if(message)message.textContent='PASSED SOA applications cannot be annulled because the Academic Record mark is already upgraded.';
-    return;
-  }
-  if(button){button.disabled=true;button.textContent='ANNULING...'}
-  const message=$('adminSOARecapMessage');
-  if(message)message.textContent='Annulment in progress...';
-  try{
-    const result=await AdminSOAApplications.annul(item);
-    if(StudentPortalAuth.isAuthenticated()&&StudentPortalAuth.matchesStudent(item.studentId)){
-      StudentPortalAuth.unmarkSubmitted(item.soaSemester,item.subject);
-      try{await StudentPortalAuth.refreshApplications(true)}catch(error){}
-      if(currentStudentId&&StudentPortalAuth.matchesStudent(currentStudentId))fetchStudent(currentStudentId,true);
-    }
-    if(message)message.textContent=result.message||'SOA application annulled.';
-    await refreshAdminSOARecap(false);
-  }catch(error){
-    if(message)message.textContent='ANNUL error: '+(error&&error.message?error.message:error);
-    if(button){button.disabled=false;button.textContent='ANNUL'}
-  }
-}
-
-async function showAdminControlView(forceCatalog){
-  if(!AcademicPublicationControl.isAdmin())return;
-  $('adminLoginView').classList.add('hidden');
-  $('adminControlView').classList.remove('hidden');
-  await Promise.all([
-    refreshAdminSemesterCatalog(Boolean(forceCatalog)),
-    refreshAdminSOAAccess(true),
-    refreshAdminSOARecap(true)
-  ]);
-}
-
-function adminBackendNoticeText(){
-  const mode=AcademicPublicationControl.getStorageMode();
-  if(mode==='GLOBAL REMOTE MODE')return 'GLOBAL MODE • Publication settings are shared with every visitor through the configured Apps Script backend.';
-  if(mode==='OFFLINE FALLBACK')return 'OFFLINE FALLBACK • Remote publication settings could not be reached. Changes are not saved globally until the backend connection works.';
-  return 'GLOBAL BACKEND REQUIRED • Publication control could not initialize from the configured Portal backend.';
-}
-
-async function refreshAdminSemesterCatalog(force){
-  const list=$('adminSemesterList');
-  const backend=$('adminBackendNotice');
-  if(list)list.innerHTML='<div class="adminSemesterLoading">Detecting Academic Record semesters...</div>';
-  if(backend){backend.className='adminBackendNotice';backend.textContent=adminBackendNoticeText()}
-  try{
-    await AcademicPublicationControl.ready();
-    const catalog=await AcademicPublicationControl.getCatalog(Boolean(force));
-    renderAdminSemesterList(catalog);
-    if(backend){
-      backend.textContent=adminBackendNoticeText();
-      backend.classList.toggle('is-global',AcademicPublicationControl.getStorageMode()==='GLOBAL REMOTE MODE');
-      backend.classList.toggle('is-warning',AcademicPublicationControl.getStorageMode()!=='GLOBAL REMOTE MODE');
-    }
-    refreshAdminHomeSummary(false);
-  }catch(error){
-    if(list)list.innerHTML='<div class="adminSemesterLoading is-error">'+escapeHtml(error.message||error)+'</div>';
-  }
-}
-
-function renderAdminSemesterList(catalog){
-  const list=$('adminSemesterList');
-  if(!list)return;
-  const rows=Array.isArray(catalog)?catalog:[];
-  list.innerHTML='';
-  if(!rows.length){
-    list.innerHTML='<div class="adminSemesterLoading is-error">No A.R. semester could be detected.</div>';
-    return;
-  }
-  const latestNumber=Math.max(...rows.map(item=>Number(item.semesterNumber)||-1));
-  rows.slice().sort((a,b)=>Number(b.semesterNumber)-Number(a.semesterNumber)).forEach(item=>{
-    const number=Number(item.semesterNumber);
-    const published=AcademicPublicationControl.isPublished(number,latestNumber);
-    const explicit=AcademicPublicationControl.hasExplicitDecision(number);
-    const row=document.createElement('label');
-    row.className='adminSemesterRow'+(number===latestNumber?' is-latest':'');
-    row.innerHTML=
-      '<div class="adminSemesterIdentity">'+
-        '<span class="adminSemesterIndex">'+String(number).padStart(2,'0')+'</span>'+
-        '<div><strong>'+escapeHtml(item.sheetName||number+' A.R.')+'</strong><small>'+
-          escapeHtml(number===latestNumber?(explicit?'Newest detected semester':'Newest detected • Admin decision required'):(explicit?'Explicit Admin setting':'Default published'))+
-        '</small></div>'+
-      '</div>'+
-      '<div class="adminSemesterSwitchWrap">'+
-        '<span class="adminSemesterState '+(published?'published':'unpublished')+'">'+(published?'PUBLISHED':'UNPUBLISHED')+'</span>'+
-        '<input class="adminSemesterToggle" type="checkbox" data-admin-semester="'+number+'" '+(published?'checked':'')+'>'+
-        '<span class="adminSemesterSwitch" aria-hidden="true"><i></i></span>'+
-      '</div>';
-    const input=row.querySelector('.adminSemesterToggle');
-    const state=row.querySelector('.adminSemesterState');
-    input.addEventListener('change',()=>{
-      state.textContent=input.checked?'PUBLISHED':'UNPUBLISHED';
-      state.classList.toggle('published',input.checked);
-      state.classList.toggle('unpublished',!input.checked);
-    });
-    list.appendChild(row);
-  });
-}
-
-function setAllAdminSemesterToggles(published){
-  document.querySelectorAll('#adminSemesterList .adminSemesterToggle').forEach(input=>{
-    input.checked=Boolean(published);
-    input.dispatchEvent(new Event('change'));
-  });
-}
-
-async function saveAdminSemesterSettings(){
-  if(!AcademicPublicationControl.isAdmin()){openAdminPanel();return}
-  const button=$('adminSaveButton');
-  const message=$('adminSaveMessage');
-  const semesterMap={};
-  document.querySelectorAll('#adminSemesterList .adminSemesterToggle').forEach(input=>{
-    semesterMap[String(input.getAttribute('data-admin-semester'))]=Boolean(input.checked);
-  });
-  if(button){button.disabled=true;button.textContent='SAVING...'}
-  if(message){message.className='adminSaveMessage';message.textContent='Saving publication settings...'}
-  try{
-    const result=await AcademicPublicationControl.save(semesterMap);
-    if(message){
-      message.className='adminSaveMessage is-success';
-      message.textContent=result.localOnly?'Saved in LOCAL TEST MODE. Configure Code.gs for global site-wide control.':'Publication settings saved globally.';
-    }
-    await refreshAdminSemesterCatalog(false);
-    await refreshAdminHomeSummary(false);
-    if(currentStudentId)fetchStudent(currentStudentId,true);
-  }catch(error){
-    if(message){message.className='adminSaveMessage is-error';message.textContent=error.message||String(error)}
-  }finally{
-    if(button){button.disabled=false;button.textContent='SAVE PUBLICATION SETTINGS'}
-  }
-}
-
-async function toggleNewestAcademicPublication(){
-  if(!AcademicPublicationControl.isAdmin()){openAdminPanel();return}
-  const button=$('adminQuickPublishButton');
-  if(button)button.disabled=true;
-  try{
-    await AcademicPublicationControl.ready();
-    const catalog=await AcademicPublicationControl.getCatalog(false);
-    if(!catalog.length)throw new Error('No Academic Record semester detected.');
-    const latest=catalog[catalog.length-1];
-    const latestNumber=Number(latest.semesterNumber);
-    const map={...AcademicPublicationControl.getSettings().semesters};
-    map[String(latestNumber)]=!AcademicPublicationControl.isPublished(latestNumber,latestNumber);
-    const result=await AcademicPublicationControl.save(map);
-    setStatus(result.localOnly?'Newest Academic Record setting changed in local test mode.':'Newest Academic Record publication updated.');
-    await refreshAdminHomeSummary(false);
-    if(!$('adminModal').classList.contains('hidden'))await refreshAdminSemesterCatalog(false);
-  }catch(error){
-    setStatus('Admin publication error: '+(error.message||error));
-  }finally{
-    if(button)button.disabled=false;
-  }
+  setAdminView(true);
+  return AdminDesk.open();
 }
 
 /* V158 — background tabs stop polling; returning to the tab triggers one catch-up refresh. */

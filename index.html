@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20261222-v173-house-colours">
+    <link rel="stylesheet" href="./style.css?v=20261225-v199-finance">
 
 </head>
 <body class="front-mode">
@@ -39,10 +39,6 @@
           <span class="generalMenuChevron" aria-hidden="true">⌄</span>
         </button>
         <div id="generalMenuPanel" class="generalMenuPanel hidden" role="menu">
-          <button type="button" role="menuitem" onclick="openNenseiRecapFromMenu()">
-            <span class="generalMenuItemTitle">NENSEI RECAP</span>
-            <span class="generalMenuItemText">Current students grouped by Nensei and House</span>
-          </button>
           <button type="button" role="menuitem" onclick="openPromotionRecapFromMenu()">
             <span class="generalMenuItemTitle">NENSEI PROMOTION RECAP</span>
             <span class="generalMenuItemText">Published-semester promotion and retention results</span>
@@ -57,7 +53,7 @@
           </button>
           <button id="generalAdminMenuItem" class="generalAdminMenuItem" type="button" role="menuitem" onclick="openAdminFromGeneralMenu()">
             <span id="generalAdminMenuTitle" class="generalMenuItemTitle">LOGIN AS ADMIN</span>
-            <span id="generalAdminMenuText" class="generalMenuItemText">Restricted Academic Records publication control</span>
+            <span id="generalAdminMenuText" class="generalMenuItemText">For administrators only</span>
           </button>
           <button id="generalLogoutItem" class="generalLogoutItem hidden" type="button" role="menuitem" onclick="logoutFromGeneralMenu()">
             <span id="generalLogoutTitle" class="generalMenuItemTitle">LOG OUT</span>
@@ -77,7 +73,7 @@
               <span class="mobileSearchIcon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.8"></circle><path d="m14.9 14.9 4.6 4.6"></path></svg></span>
             </button>
           </div>
-          <p class="heroNote jp">データは、学校システムに登録されている識別番号に基づいて表示されます。</p>
+          <p class="heroNote jp" data-site-text="home.note">データは、学校システムに登録されている識別番号に基づいて表示されます。</p>
           <div id="statusLine" class="statusLine"></div>
           <div class="mobileHeroStats" aria-hidden="true">
             <span><b>LIVE</b><small>Student data</small></span>
@@ -88,28 +84,14 @@
       </div>
     </section>
 
-    <section id="adminHomePanel" class="adminHomePanel hidden" aria-label="Administrator academic publication control">
-      <div class="adminHomeGlow" aria-hidden="true"></div>
-      <div class="adminHomeCopy">
-        <div class="adminHomeEyebrow">ADMINISTRATOR MODE • ACADEMIC PUBLICATION</div>
-        <div class="adminHomeTitleRow">
-          <div>
-            <h2>ACADEMIC RECORD RELEASE CONTROL</h2>
-            <p>Choose which detected A.R. semesters are visible to students. A newly detected latest semester stays locked until an administrator publishes it.</p>
-          </div>
-          <span id="adminStorageMode" class="adminStorageMode">CHECKING MODE...</span>
-        </div>
-        <div class="adminHomeStatusGrid">
-          <div class="adminHomeStatusCard"><span>NEWEST DETECTED</span><strong id="adminNewestSemester">—</strong></div>
-          <div class="adminHomeStatusCard"><span>PUBLICATION STATUS</span><strong id="adminNewestState">—</strong></div>
-          <div class="adminHomeStatusCard"><span>LAST SETTINGS UPDATE</span><strong id="adminSettingsUpdated">—</strong></div>
-        </div>
+    <section id="adminHomePanel" class="adminHomePanel hidden" aria-label="Admin">
+      <span class="adSeal" lang="ja" aria-hidden="true">管</span>
+      <div class="adHome">
+        <h2>Admin</h2>
+        <p id="adminHomeText">Checking the latest settings…</p>
       </div>
-      <div class="adminHomeActions">
-        <button id="adminQuickPublishButton" class="adminQuickPublishButton" type="button" onclick="toggleNewestAcademicPublication()">PUBLISH NEWEST ACADEMIC RECORDS</button>
-        <button class="adminManageButton" type="button" onclick="openAdminPanel(true)">MANAGE ALL SEMESTERS</button>
-        <button class="adminLogoutButton" type="button" onclick="adminLogout()">LOG OUT</button>
-      </div>
+      <button class="adBtn is-gold" type="button" onclick="openAdminPanel()">Open Admin</button>
+      <button class="adBtn is-quiet" type="button" onclick="adminLogout()">Log Out</button>
     </section>
 
     <!-- PHONE APP (≤768px): one screen at a time -->
@@ -122,7 +104,6 @@
           <button class="apSearchPill" type="button" onclick="PhoneApp.search()"><span>Name or Gakusei ID</span><i><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></svg></i></button>
         </header>
         <nav class="apMenu" aria-label="Menu">
-          <button type="button" onclick="PhoneApp.registers('nensei')"><b lang="ja" aria-hidden="true">年</b><span>Nensei</span></button>
           <button type="button" onclick="PhoneApp.registers('promotion')"><b lang="ja" aria-hidden="true">進</b><span>Promotion</span></button>
           <button type="button" onclick="PhoneApp.registers('graduated')"><b lang="ja" aria-hidden="true">卒</b><span>Graduated</span></button>
           <button type="button" onclick="PhoneApp.go('account')"><b lang="ja" aria-hidden="true">鍵</b><span id="apMenuAccount">Login</span></button>
@@ -161,7 +142,6 @@
 
       <section class="apScreen apRegisters" data-ap-screen="registers" aria-label="Registers" hidden>
         <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Registers</h1></header>
-        <section id="apRegNensei" class="apCard" aria-label="Nensei Recap"></section>
         <section id="apRegPromotion" class="apCard" aria-label="Promotion Recap"></section>
         <section id="apRegGraduated" class="apCard is-wine" aria-label="Graduated Gakusei"></section>
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
@@ -170,7 +150,6 @@
       <section class="apScreen apAccount" data-ap-screen="account" aria-label="Account" hidden>
         <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Account</h1></header>
         <div id="apAccountBody"></div>
-        <div id="apAdminSlot"></div>
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
       </section>
 
@@ -180,9 +159,10 @@
         <div class="asHead">
           <span id="asLogo" class="asLogo" aria-hidden="true"></span>
           <div id="asPhoto" class="apPhoto asPhoto"></div>
+          <button id="asPhotoEdit" class="phEdit" type="button" onclick="PhotoStudio.open()" aria-label="Change photo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3.200l1.500-2.400h6.600L16.800 8H20a1.400 1.400 0 0 1 1.400 1.400v8.400a1.400 1.400 0 0 1-1.400 1.400H4a1.400 1.400 0 0 1-1.400-1.400V9.400A1.400 1.400 0 0 1 4 8Z"/><circle cx="12" cy="13.300" r="3.500"/></svg></button>
           <div class="asWho">
             <h1 id="asName"></h1>
-            <p id="asKanji" class="asKanjiName" lang="ja"></p>
+            <div class="asNameLine"><p id="asKanji" class="asKanjiName" lang="ja"></p><span id="asRank"></span></div>
             <p id="asFacts" class="asFacts"></p>
           </div>
         </div>
@@ -204,12 +184,28 @@
     </div>
     <div id="dormMascotParticleLayer" class="dormMascotParticleLayer" aria-hidden="true"></div>
 
+    <section id="gakuseiRoster" aria-labelledby="gakuseiRosterTitle">
+      <div class="rstHead">
+        <div>
+          <div class="rstEyebrow">CURRENT STUDENT REGISTER</div>
+          <h2 id="gakuseiRosterTitle" class="rstTitle" data-site-text="home.rosterTitle">ALL GAKUSEI</h2>
+          <p class="rstLead" data-site-text="home.rosterText">Every current student of Mahoutokoro. Choose a house to open its list.</p>
+        </div>
+        <div class="rstMeta">
+          <div id="gakuseiRosterTotal" class="rstTotal">STUDENTS</div>
+          <div id="gakuseiRosterFacts" class="rstFacts">Loading the student list...</div>
+        </div>
+      </div>
+      <div id="gakuseiRosterPlates" class="rstPlates"><i class="rstWait"></i><i class="rstWait"></i><i class="rstWait"></i><i class="rstWait"></i></div>
+      <div id="gakuseiRosterBook" class="rstBook" hidden></div>
+    </section>
+
     <section id="gpRankingSection" class="gpRankingSection">
       <div class="gpRankingHeader">
         <div>
           <div class="gpRankingEyebrow">CURRENT SEMESTER LIVE STANDINGS</div>
-          <h2 class="gpRankingTitle">STUDENT GP RANKING</h2>
-          <p class="gpRankingDisclaimer">This ranking is determined entirely by accumulated GP and does not necessarily determine the final Best Student of the Semester result.</p>
+          <h2 class="gpRankingTitle" data-site-text="ranking.title">STUDENT GP RANKING</h2>
+          <p class="gpRankingDisclaimer" data-site-text="ranking.text">This ranking is determined entirely by accumulated GP and does not necessarily determine the final Best Student of the Semester result.</p>
         </div>
         <div class="gpRankingMeta">
           <div id="gpRankingSemester" class="gpRankingSemester">CURRENT SEMESTER</div>
@@ -226,6 +222,7 @@
         <article id="studentProfilePanel" class="panel"><div class="panelInner">
           <div class="profileHeader">
             <div id="profileAvatar" class="avatar"><div class="empty">NO PHOTO</div></div>
+            <button id="profilePhotoEdit" class="phEdit" type="button" onclick="PhotoStudio.open()" title="Change photo" aria-label="Change photo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3.200l1.500-2.400h6.600L16.800 8H20a1.400 1.400 0 0 1 1.400 1.400v8.400a1.400 1.400 0 0 1-1.400 1.400H4a1.400 1.400 0 0 1-1.400-1.400V9.400A1.400 1.400 0 0 1 4 8Z"/><circle cx="12" cy="13.300" r="3.500"/></svg></button>
             <div class="identity">
               <h2 id="studentName" class="studentName">-</h2>
               <div class="metaLine"><div id="studentKanji" class="studentKanji jp">-</div><div class="divider">|</div><div id="badges" class="badges"></div></div>
@@ -289,19 +286,12 @@
     <footer class="footer">Developed by <span class="footerBrand">Ryoumen Shō</span></footer>
   </main>
 
-  <div id="nenseiModal" class="modal hidden">
-    <div class="modalCard nenseiModalCard">
-      <div class="modalHeader"><div><h2 class="modalTitle">Nensei Recap</h2><div id="nenseiModalSub" class="modalSubtitle"></div></div><div class="modalButtons"><button class="download" type="button" onclick="openNenseiDocumentReview()">VIEW FULL DETAIL</button><button type="button" onclick="closeNenseiRecap()">CLOSE</button></div></div>
-      <div id="nenseiContent"><div class="empty">Loading...</div></div>
-    </div>
-  </div>
-
   <div id="graduatedModal" class="gradModal hidden" role="dialog" aria-modal="true" aria-labelledby="graduatedModalTitle">
     <div class="gradCard">
       <header class="gradHeader">
         <div>
           <div class="gradEyebrow" lang="ja">卒業生名簿</div>
-          <h2 id="graduatedModalTitle" class="gradTitle">Graduated Gakusei</h2>
+          <h2 id="graduatedModalTitle" class="gradTitle" data-site-text="graduated.title">Graduated Gakusei</h2>
           <p id="graduatedModalSub" class="gradSub">Alumni register by graduation cohort</p>
         </div>
         <button id="graduatedModalClose" class="gradClose" type="button" onclick="closeGraduatedGakusei()">CLOSE</button>
@@ -314,7 +304,7 @@
     <div class="modalCard promotionModalCard">
       <div class="modalHeader">
         <div>
-          <h2 class="modalTitle">Nensei Promotion Recap</h2>
+          <h2 class="modalTitle" data-site-text="promotion.title">Nensei Promotion Recap</h2>
           <div id="modalSub" class="modalSubtitle">Choose a published Academic Record semester.</div>
         </div>
         <div class="modalButtons">
@@ -354,22 +344,23 @@
     <div class="adminModalCard">
       <div class="adminModalHeader">
         <div>
-          <div class="adminModalEyebrow">MAHOUTOKORO • RESTRICTED ACCESS</div>
-          <h2 id="adminModalTitle" class="adminModalTitle">Administrator Control</h2>
-          <p id="adminModalSubtitle" class="adminModalSubtitle">Academic Records publication management</p>
+          <h2 id="adminModalTitle" class="adminModalTitle">Admin</h2>
+          <p id="adminModalSubtitle" class="adminModalSubtitle"></p>
         </div>
-        <button class="adminModalClose" type="button" onclick="closeAdminPanel()">CLOSE</button>
+        <div class="adTools">
+          <button id="adRefresh" type="button" onclick="AdminDesk.refresh('all')">Refresh</button>
+          <button class="adOut" type="button" onclick="adminLogout()">Log Out</button>
+          <button class="adminModalClose" type="button" onclick="closeAdminPanel()">CLOSE</button>
+        </div>
       </div>
 
       <div id="adminLoginView" class="adminLoginView">
-        <div class="adminLoginSigil" aria-hidden="true">管</div>
-        <div class="adminLoginCopy">
-          <span>ADMIN AUTHENTICATION</span>
-          <h3>Login as Admin</h3>
-          <p>Enter the administrator password to manage Academic Records publication.</p>
-        </div>
         <form class="adminLoginForm" onsubmit="adminLogin(event)">
-          <label for="adminPasswordInput">Admin password</label>
+          <div id="adminRole" class="phRole" role="group" aria-label="Log in as">
+            <button type="button" data-role="admin" aria-pressed="true" onclick="setAdminRole('admin')">Admin</button>
+            <button type="button" data-role="developer" aria-pressed="false" onclick="setAdminRole('developer')">Developer</button>
+          </div>
+          <label id="adminPasswordLabel" for="adminPasswordInput">Admin password</label>
           <div class="adminPasswordRow">
             <input id="adminPasswordInput" type="password" autocomplete="current-password" placeholder="Enter administrator password" aria-label="Administrator password">
             <button class="passwordVisibilityButton adminPasswordVisibilityButton" type="button" onclick="togglePasswordVisibility('adminPasswordInput',this)" aria-label="Show password" aria-pressed="false">
@@ -382,65 +373,29 @@
         </form>
       </div>
 
-      <div id="adminControlView" class="adminControlView hidden">
-        <div class="adminControlIntro">
-          <div>
-            <span>ACADEMIC RECORD RELEASE MATRIX</span>
-            <h3>Publish / Unpublish Detected Semesters</h3>
-            <p>The newest detected A.R. is unpublished by default until explicitly set by Admin.</p>
+      <div id="adminControlView" class="adView hidden">
+        <p id="adWarn" class="adWarn" role="status" hidden></p>
+        <div id="adMenu" class="adMenu" role="group" aria-label="Admin pages"></div>
+        <div id="adPageDesk" class="adBoard">
+          <div class="adSide">
+            <section id="adRecords" class="adCard" aria-label="Academic Records"></section>
+            <section id="adAccess" class="adCard" aria-label="SOA access"></section>
           </div>
-          <div class="adminControlToolbar">
-            <button type="button" onclick="setAllAdminSemesterToggles(true)">PUBLISH ALL</button>
-            <button type="button" onclick="setAllAdminSemesterToggles(false)">UNPUBLISH ALL</button>
-            <button type="button" onclick="refreshAdminSemesterCatalog(true)">REFRESH DETECTION</button>
-          </div>
+          <section class="adCard adRequests" aria-label="SOA requests">
+            <div id="adRequestsHead"></div>
+            <div id="adRequestsList" aria-live="polite"></div>
+          </section>
         </div>
-
-        <section id="adminSOAAccessControl" class="adminSOAAccessControl" aria-label="SOA application access control">
-          <div class="adminSOAAccessCopy">
-            <span>SOA APPLICATION ACCESS</span>
-            <h3>Open / Close APPLY SOA</h3>
-            <p id="adminSOAAccessText">Checking global SOA access...</p>
-          </div>
-          <div class="adminSOAAccessAction">
-            <strong id="adminSOAAccessState" class="adminSOAAccessState">CHECKING...</strong>
-            <button id="adminSOAAccessButton" class="adminSOAAccessButton" type="button" onclick="toggleAdminSOAAccess()" disabled>CHECKING...</button>
-          </div>
-        </section>
-
-        <section id="adminSOARecapPanel" class="adminSOARecapPanel" aria-label="SOA application recap">
-          <div class="adminSOARecapHead">
-            <div class="adminSOARecapCopy">
-              <span>SOA APPLICATION RECAP</span>
-              <h3>Current & Historical Applications</h3>
-              <p>Review applications from the current or previous submission semesters. Passed SOA results are detected from the latest Academic Record mark.</p>
-            </div>
-            <div class="adminSOARecapTools">
-              <label for="adminSOARecapFilter">APPLIED IN</label>
-              <select id="adminSOARecapFilter" onchange="changeAdminSOARecapFilter()" aria-label="Filter SOA applications by submitted semester">
-                <option value="CURRENT">CURRENT SEMESTER</option>
-                <option value="ALL">ALL SEMESTERS</option>
-              </select>
-              <button id="adminSOARecapRefresh" type="button" onclick="refreshAdminSOARecap(true)">REFRESH RECAP</button>
-            </div>
-          </div>
-          <div class="adminSOARecapMeta">
-            <span id="adminSOARecapCurrent">CURRENT: —</span>
-            <strong id="adminSOARecapCount">0 APPLICATIONS</strong>
-          </div>
-          <div id="adminSOARecapContent" class="adminSOARecapContent"><div class="adminSOARecapLoading">SOA recap will load after Admin authentication.</div></div>
-          <div id="adminSOARecapMessage" class="adminSOARecapMessage" aria-live="polite"></div>
-        </section>
-
-        <div id="adminBackendNotice" class="adminBackendNotice"></div>
-        <div id="adminSemesterList" class="adminSemesterList"><div class="adminSemesterLoading">Detecting Academic Record semesters...</div></div>
-        <div class="adminControlFooter">
-          <div id="adminSaveMessage" class="adminSaveMessage" aria-live="polite"></div>
-          <div class="adminControlFooterButtons">
-            <button class="adminCancelButton" type="button" onclick="closeAdminPanel()">CANCEL</button>
-            <button id="adminSaveButton" class="adminSaveButton" type="button" onclick="saveAdminSemesterSettings()">SAVE PUBLICATION SETTINGS</button>
-          </div>
+        <div id="adPagePhotos" class="adPhotos" hidden>
+          <section id="adPhotoAccess" class="adHoldAccess"></section>
+          <section id="adPhotoCard" class="adCard adRequests" aria-label="Photos chosen by students">
+            <div id="adPhotoHead"></div>
+            <div id="adPhotoList" aria-live="polite"></div>
+          </section>
         </div>
+        <div id="adPageText" class="adTexts" hidden></div>
+        <div id="adPageKeys" class="adKeys" hidden></div>
+        <button class="adBtn is-quiet adOutLast" type="button" onclick="adminLogout()">Log Out</button>
       </div>
       <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
     </div>
@@ -452,8 +407,8 @@
       <div class="studentLoginHeader">
         <div>
           <div class="studentLoginEyebrow">MAHOUTOKORO • GAKUSEI AUTHENTICATION</div>
-          <h2 id="studentLoginModalTitle">Gakusei Login</h2>
-          <p>Login with the ID and password registered in the school system. SOA access is available only on your own student record.</p>
+          <h2 id="studentLoginModalTitle" data-site-text="login.title">Gakusei Login</h2>
+          <p data-site-text="login.text">Login with the ID and password registered in the school system. SOA access is available only on your own student record.</p>
         </div>
         <button class="studentLoginClose" type="button" onclick="closeStudentLoginModal()" aria-label="Close student login">CLOSE</button>
       </div>
@@ -481,6 +436,7 @@
           <small id="studentSessionId">—</small>
           <p>SOA is available only on this exact student record, for PROMOTED semesters with C / 良 (Ryō) or D / 可 (Ka).</p>
         </div>
+        <button id="studentPhotoButton" class="studentPhotoButton" type="button" onclick="closeStudentLoginModal();PhotoStudio.open()" hidden>CHANGE PHOTO</button>
         <button id="studentLogoutButton" class="studentLogoutButton" type="button" onclick="studentLogout()">LOG OUT</button>
       </div>
       <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
@@ -525,7 +481,7 @@
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20261222-v173-house-colours" defer></script>
+    <script src="./script.js?v=20261225-v199-finance" defer></script>
 
 </body>
 </html>
