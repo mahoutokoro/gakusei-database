@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20261225-v199-finance">
+    <link rel="stylesheet" href="./style.css?v=20261225-v202-find">
 
 </head>
 <body class="front-mode">
@@ -101,7 +101,14 @@
           <span class="apMoon"><img src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w400" alt="Mahoutokoro crest"></span>
           <p lang="ja">魔法所's</p>
           <h1>Gakusei Database</h1>
-          <button class="apSearchPill" type="button" onclick="PhoneApp.search()"><span>Name or Gakusei ID</span><i><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></svg></i></button>
+          <div id="apFindBox" class="apFindBox">
+            <form class="apSearchPill" role="search" onsubmit="event.preventDefault();PhoneApp.submitSearch()">
+              <input id="apSearchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Name or Gakusei ID" aria-label="Search by name or Gakusei ID" aria-controls="apFind">
+              <button id="apSearchClear" class="apFindClear" type="button" aria-label="Clear the text" hidden></button>
+              <button class="apFindGo" type="submit" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 4.8 4.8"/></svg></button>
+            </form>
+            <div id="apFind" class="apFind" role="region" aria-label="Search suggestions" hidden></div>
+          </div>
         </header>
         <nav class="apMenu" aria-label="Menu">
           <button type="button" onclick="PhoneApp.registers('promotion')"><b lang="ja" aria-hidden="true">進</b><span>Promotion</span></button>
@@ -112,20 +119,8 @@
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
       </section>
 
-      <section class="apScreen apIndex" data-ap-screen="index" aria-label="Search" hidden>
-        <div class="apPinned">
-          <div class="apFind">
-            <button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button>
-            <form class="apField" role="search" onsubmit="event.preventDefault();PhoneApp.submitSearch()">
-              <input id="apSearchInput" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Name or Gakusei ID" aria-label="Search by name or Gakusei ID">
-              <button id="apSearchClear" type="button" aria-label="Clear search" hidden></button>
-            </form>
-          </div>
-          <div id="apIndexChips" class="apChips"></div>
-        </div>
-        <div id="apIndexList"></div>
-        <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
-      </section>
+      <div id="apFindShade" class="apFindShade" hidden></div>
+      <div id="apFindHost" class="apFindHost"></div>
 
       <section class="apScreen apRanking" data-ap-screen="ranking" aria-label="GP ranking" hidden>
         <div class="apPinned">
@@ -481,7 +476,7 @@
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20261225-v199-finance" defer></script>
+    <script src="./script.js?v=20261225-v202-find" defer></script>
 
 </body>
 </html>

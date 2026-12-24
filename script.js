@@ -5188,12 +5188,12 @@ async function cancelSOAFromAcademic(record,subject,button){
        ===================================================== */
     const PhoneApp=(()=>{
       const query=window.matchMedia('(max-width: 768px)');
-      const SCREENS=['home','index','ranking','registers','account'];
+      const SCREENS=['home','ranking','registers','account'];
       const HOUSES=[['kosei','Kōsei'],['tsukiyomi','Tsukiyomi'],['yamiyo','Yamiyo']];
       const RECENT_KEY='mahoutokoroRecentRecords';
       const CREDIT='<footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>';
       const scroll={};
-      let screen='home',from='home',studentOpen=false,indexHouse='all',rankHouse='all',search='',alumni=null,alumniState='idle',rosterError='';
+      let screen='home',from='home',studentOpen=false,rankHouse='all',search='',finding=false,alumni=null,alumniState='idle',rosterError='';
 
       const isPhone=()=>Boolean(query.matches);
       const screenOf=name=>document.querySelector('[data-ap-screen="'+name+'"]');
@@ -5229,11 +5229,12 @@ async function cancelSOAFromAcademic(record,subject,button){
 
       function go(name){
         const next=SCREENS.includes(name)?name:'home';
+        stopFind(true);
         if(studentOpen)goHome();
         closePages();
         scroll[screen]=window.scrollY;
-        /* search and account can be opened from the ranking; Back returns there */
-        if((next==='index'||next==='account')&&screen==='ranking')from='ranking';
+        /* the account can be opened from the ranking; Back returns there */
+        if(next==='account'&&screen==='ranking')from='ranking';
         else if(next!==screen)from='home';
         const same=next===screen;
         screen=next;
@@ -5246,19 +5247,10 @@ async function cancelSOAFromAcademic(record,subject,button){
 
       function render(name){
         if(name==='home')renderHome();
-        else if(name==='index')renderIndex();
         else if(name==='ranking')renderRanking();
         else if(name==='account')renderAccount();
       }
 
-      function openSearch(){
-        search='';
-        indexHouse='all';
-        const input=$('apSearchInput');
-        input.value='';
-        go('index');
-        input.focus();
-      }
       function openRanking(house){rankHouse=house||'all';scroll.ranking=0;go('ranking')}
       function openRegisters(section){go('registers');PhoneRegisters.show(section)}
 
@@ -5268,6 +5260,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         rosterError=error||'';
         renderHome();
         if(screen!=='home')render(screen);
+        renderFind();
       }
 
       async function loadAlumni(){
@@ -5279,14 +5272,23 @@ async function cancelSOAFromAcademic(record,subject,button){
           (data.waves||[]).forEach(wave=>wave.rows.forEach(row=>alumni.push(Object.assign({alumni:true},row))));
           alumniState='ready';
         }else alumniState='error';
-        renderIndex();
+        renderFind();
       }
 
       const photosOf=row=>row.photoUrls&&row.photoUrls.length?row.photoUrls:[row.photoUrl].filter(Boolean);
       /* Drive thumbnails are requested in the size that is actually shown */
       const sized=(urls,width)=>uniqueImageUrls(urls).map(url=>String(url).replace(/([?&]sz=w|=w)\d+/g,'$1'+width));
+      /* one address per house, so a long list loads each crest only once */
+      const crests={};
+      function crestOf(row){
+        const house=houseOf(row),own=row.crestUrls&&row.crestUrls.length?row.crestUrls:row.dormLogoUrls||[];
+        if(!crests[house]&&own.length)crests[house]=sized(own,120);
+        return crests[house]||[];
+      }
       function frame(row,width){
-        return '<span class="apPhoto dorm-'+houseOf(row)+'"><b aria-hidden="true">'+escapeHtml((known(row.namaLatin)||'?').charAt(0))+'</b>'+gradImage(sized(photosOf(row),width||160),'')+'</span>';
+        const crest=crestOf(row);
+        return '<span class="apPhoto dorm-'+houseOf(row)+'"><b aria-hidden="true">'+escapeHtml((known(row.namaLatin)||'?').charAt(0))+'</b>'+gradImage(sized(photosOf(row),width||160),'')+
+          (crest.length?'<span class="gradCrest apCrest" aria-hidden="true">'+gradImage(crest,'')+'</span>':'')+'</span>';
       }
       const openAttr=row=>' data-open-student="'+escapeHtml(row.nomorId||'')+'"';
 
@@ -5320,54 +5322,101 @@ async function cancelSOAFromAcademic(record,subject,button){
         put(box,head+(podium?'<div class="apPodium">'+podium+'</div>':'<p class="apEmpty">No student point totals were found for the current semester.</p>')+houses);
       }
 
-      /* ---------- Search ---------- */
-      function renderIndex(){
-        const rows=roster();
-        put($('apIndexChips'),chipsHtml([['all','All']].concat(HOUSES.map(([key,label])=>[key,label,key]),[['alumni','Alumni']]),indexHouse,'filterIndex'));
-        $('apSearchClear').hidden=!search;
-        const list=$('apIndexList');
-        if(indexHouse==='alumni'&&alumniState!=='ready'){
-          put(list,alumniState==='error'?notice('The alumni register could not be loaded.','PhoneApp.filterIndex(\'alumni\')'):skeleton('rows',8));
-          return;
-        }
-        if(!rows&&indexHouse!=='alumni'){put(list,directOpen()+(rosterError?rosterNotice():skeleton('rows',8)));return}
+      /* ---------- Search ----------
+         The bar stays where it is and the suggestions open under it: the records
+         opened last, then everything that matches while typing. On the ranking,
+         where the bar is at the bottom, the same box opens at the top. */
+      const FIND_RECENT=5,FIND_MOST=40;
+      function openSearch(){
+        if(screen!=='home')$('apFindHost').appendChild($('apFindBox'));
+        $('apSearchInput').focus();
+      }
+      function startFind(){
+        if(finding||!isPhone())return;
+        finding=true;
+        document.body.classList.add('is-finding');
+        $('apFind').hidden=$('apFindShade').hidden=false;
+        if(alumniState==='idle'||alumniState==='error')loadAlumni();
+        renderFind();
+        fitFind();
+        syncGuard();
+      }
+      /* quiet: something else opens right away and takes care of the Back button */
+      function stopFind(quiet){
+        if(!finding)return;
+        finding=false;
+        search='';
+        const input=$('apSearchInput'),box=$('apFindBox'),gate=screenOf('home').querySelector('.apGate');
+        input.value='';
+        input.blur();
+        document.body.classList.remove('is-finding');
+        $('apFind').hidden=$('apFindShade').hidden=$('apSearchClear').hidden=true;
+        if(box.parentElement!==gate)gate.appendChild(box);
+        if(!quiet)syncGuard();
+      }
+      /* the suggestions end above the keyboard */
+      function fitFind(){
+        if(!finding)return;
+        const view=window.visualViewport,end=view?view.offsetTop+view.height:window.innerHeight;
+        $('apFind').style.setProperty('--find-room',Math.max(150,Math.round(end-$('apFindBox').getBoundingClientRect().top-70))+'px');
+      }
 
-        const current=rows||[],past=alumni||[];
-        const pool=indexHouse==='alumni'?past:indexHouse!=='all'?current.filter(row=>houseOf(row)===indexHouse):search?current.concat(past):current;
-        const words=fold(search).split(' ').filter(Boolean);
-        const found=pool.filter(row=>{
+      const everyone=()=>(roster()||[]).concat(alumni||[]);
+      const wordsOf=()=>fold(search).split(' ').filter(Boolean);
+      function matches(){
+        const words=wordsOf(),whole=fold(search);
+        const place=row=>{const name=fold(row.namaLatin);return name.startsWith(whole)||fold(row.nomorId).startsWith(whole)?0:name.split(' ').some(part=>part.startsWith(words[0]))?1:2};
+        return everyone().filter(row=>{
           const hay=fold([row.namaLatin,row.namaKanji,row.nomorId,row.usernameX].join(' '));
           return words.every(word=>hay.includes(word));
-        }).sort((a,b)=>fold(a.namaLatin).localeCompare(fold(b.namaLatin))||String(a.nomorId).localeCompare(String(b.nomorId)));
-        const mark=row=>row.alumni&&indexHouse!=='alumni'?{right:'Alumni'}:null;
-        const recent=!search&&indexHouse==='all'?store('get').filter(item=>item&&item.nomorId).slice(0,4).map(item=>(rows||[]).concat(alumni||[]).find(row=>fold(row.nomorId)===fold(item.nomorId))||item):[];
-        put(list,directOpen()+
-          (recent.length?'<h2 class="apHead">Recently opened</h2>'+listHtml(recent):'')+
-          (search?'<p class="apCount">'+(found.length?found.length+(found.length===1?' match':' matches'):'')+'</p>':'<div class="apHead"><h2>'+(indexHouse==='alumni'?'Alumni':'Students')+'</h2><span>'+found.length+'</span></div>')+
-          (found.length?listHtml(found,mark):directOpen()?'':'<p class="apEmpty">'+(search?'No name or ID matches “'+escapeHtml(search)+'”.':'No record was found.')+'</p>'));
+        }).map(row=>[place(row),fold(row.namaLatin),row]).sort((a,b)=>a[0]-b[0]||a[1].localeCompare(b[1])||String(a[2].nomorId).localeCompare(String(b[2].nomorId))).map(item=>item[2]);
       }
-
-      /* anything that looks like an ID can always be opened directly */
-      const exactRow=()=>(roster()||[]).concat(alumni||[]).find(row=>fold(row.nomorId)===fold(search));
-      function directOpen(){
-        if(!/\d/.test(search)||search.length<4||exactRow())return '';
-        return '<button type="button" class="apDirect" onclick="PhoneApp.submitSearch()"><span>Open Gakusei ID</span><strong>'+escapeHtml(search.toUpperCase())+'</strong></button>';
+      /* the letters that were typed stand out; "ryo" also finds "Ryō" */
+      function lit(value){
+        const letters=Array.from(String(value||'')),on=[],at=[];
+        let plain='';
+        letters.forEach((letter,index)=>{const part=letter.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();for(let i=0;i<part.length;i++)at.push(index);plain+=part});
+        wordsOf().forEach(word=>{const from=plain.indexOf(word);if(from>=0)for(let i=0;i<word.length;i++)on[at[from+i]]=true});
+        return letters.map((letter,index)=>(on[index]&&!on[index-1]?'<mark>':'')+escapeHtml(letter)+(on[index]&&!on[index+1]?'</mark>':'')).join('');
       }
-
+      function findRow(row,recent){
+        const kanji=known(row.namaKanji),user=known(row.usernameX),name=row.namaLatin||'-';
+        const byUser=user&&search&&wordsOf().some(word=>fold(user).includes(word)&&!fold([name,kanji,row.nomorId].join(' ')).includes(word));
+        return '<li><button type="button" class="apRow"'+openAttr(row)+'>'+frame(row,160)+
+          '<span class="apWho"><strong>'+lit(name)+'</strong><em>'+(kanji?'<b lang="ja">'+lit(kanji)+'</b>':'')+'<i>'+lit(row.nomorId)+'</i>'+(byUser?'<i>'+lit(user)+'</i>':'')+'</em></span>'+
+          (!recent&&row.alumni?'<span class="apEnd">Alumni</span>':'')+'</button>'+
+          (recent?'<button type="button" class="apForget" data-forget="'+escapeHtml(row.nomorId)+'" aria-label="Remove '+escapeHtml(name)+' from the recent searches"></button>':'')+'</li>';
+      }
+      const recentRows=()=>store('get').filter(item=>item&&item.nomorId).slice(0,FIND_RECENT).map(item=>everyone().find(row=>fold(row.nomorId)===fold(item.nomorId))||item);
+      function findHtml(){
+        if(!search){
+          const recent=recentRows();
+          return recent.length
+            ?'<div class="apFindHead"><h2>Recent searches</h2><button type="button" class="apLink" data-forget="">Clear</button></div><ol class="apRows">'+recent.map(row=>findRow(row,true)).join('')+'</ol>'
+            :'<p class="apFindHint">Type a name, kanji, Gakusei ID or X username.</p>';
+        }
+        const found=matches();
+        if(found.length)return '<div class="apFindHead"><h2 aria-live="polite">'+found.length+(found.length===1?' match':' matches')+'</h2></div><ol class="apRows">'+found.slice(0,FIND_MOST).map(row=>findRow(row)).join('')+'</ol>';
+        if(!roster()&&!rosterError||alumniState==='loading')return skeleton('rows',3);
+        /* anything that looks like an ID can always be opened directly */
+        return /\d/.test(search)&&search.length>=4
+          ?'<button type="button" class="apDirect" onclick="PhoneApp.submitSearch()"><span>Open Gakusei ID</span><strong>'+escapeHtml(search.toUpperCase())+'</strong></button>'
+          :'<p class="apFindHint">No name or ID matches “'+escapeHtml(search)+'”.</p>';
+      }
+      function renderFind(){
+        if(!finding)return;
+        $('apSearchClear').hidden=!search;
+        if(put($('apFind'),findHtml()))$('apFind').scrollTop=0;
+      }
+      /* Enter opens the first suggestion, or the ID as it was typed */
       function submitSearch(){
         if(!search){$('apSearchInput').focus();return}
-        const matches=document.querySelectorAll('#apIndexList [data-open-student]');
-        const target=exactRow()?exactRow().nomorId:!/\d/.test(search)&&matches.length?matches[0].dataset.openStudent:/\d/.test(search)?search:'';
-        if(!target)return;
-        $('apSearchInput').blur();
-        openStudentFromRanking(target);
+        const first=matches()[0],target=first?first.nomorId:/\d/.test(search)?search:'';
+        if(target)openStudentFromRanking(target);
       }
-
-      function filterIndex(key){
-        indexHouse=key;
-        if(key==='alumni'&&alumniState!=='ready')loadAlumni();
-        renderIndex();
-        window.scrollTo(0,0);
+      function forget(id){
+        store('set',id?store('get').filter(item=>item&&item.nomorId!==id):[]);
+        renderFind();
       }
 
       /* ---------- Full ranking ---------- */
@@ -5485,6 +5534,7 @@ async function cancelSOAFromAcademic(record,subject,button){
 
       function studentOpening(id){
         if(!isPhone())return;
+        stopFind(true);
         if(!studentOpen){
           scroll[screen]=window.scrollY;
           /* a list stays where it was and returns when the record is closed */
@@ -5536,6 +5586,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         const open=id=>{const element=$(id);return element&&!element.classList.contains('hidden')};
         if(open('documentReviewModal'))return closeDocumentReview;
         if(open('devotedFileModal'))return closeDevotedStudentFile;
+        if(finding)return()=>stopFind();
         if(visiblePage())return closePage;
         if(open('studentLoginModal'))return closeStudentLoginModal;
         if(open('adminModal'))return closeAdminPanel;
@@ -5568,10 +5619,16 @@ async function cancelSOAFromAcademic(record,subject,button){
         paint();
         render('home');
         renderAccount();
-        const input=$('apSearchInput');
-        input.addEventListener('focus',()=>{if(alumniState==='idle')loadAlumni()});
-        input.addEventListener('input',()=>{search=input.value.trim();renderIndex()});
-        $('apSearchClear').addEventListener('click',()=>{input.value='';search='';renderIndex();input.focus()});
+        const input=$('apSearchInput'),box=$('apFind');
+        input.addEventListener('focus',startFind);
+        input.addEventListener('input',()=>{search=input.value.trim();renderFind()});
+        $('apSearchClear').addEventListener('click',()=>{input.value='';search='';renderFind();input.focus()});
+        /* a tap on a suggestion leaves the keyboard open until something opens */
+        $('apFindBox').addEventListener('mousedown',event=>{if(event.target!==input)event.preventDefault()});
+        box.addEventListener('click',event=>{const button=event.target.closest('[data-forget]');if(button)forget(button.dataset.forget)});
+        $('apFindShade').addEventListener('click',()=>stopFind());
+        if(window.visualViewport)['resize','scroll'].forEach(type=>window.visualViewport.addEventListener(type,fitFind));
+        window.addEventListener('resize',fitFind);
         /* the name moves into the bar once the name on the card has scrolled away */
         if(window.IntersectionObserver)new IntersectionObserver(entries=>{
           const entry=entries[entries.length-1];
@@ -5585,13 +5642,14 @@ async function cancelSOAFromAcademic(record,subject,button){
         $('asTranscript').addEventListener('click',()=>downloadTranscript($('asTranscript')));
         if(isPhone())try{history.scrollRestoration='manual'}catch(error){}
         window.addEventListener('popstate',onPop);
-        document.addEventListener('keydown',event=>{if(event.key==='Escape'&&visiblePage())closePage()});
+        document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(finding)stopFind();else if(visiblePage())closePage()});
         const watch=new MutationObserver(syncGuard);
         ['documentReviewModal','devotedFileModal','studentLoginModal','adminModal'].forEach(id=>{
           const element=$(id);if(element)watch.observe(element,{attributes:true,attributeFilter:['class']});
         });
         query.addEventListener('change',()=>{
           placeAdminPanel();
+          stopFind(true);
           if(isPhone()){
             closePromotionRecap();closeGraduatedGakusei();
             studentOpen=Boolean(currentStudentId);
@@ -5601,7 +5659,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         });
       }
 
-      return{init,go,back,search:openSearch,submitSearch,filterIndex,filterRanking,repaint:()=>{if(isPhone())render(screen)},ranking:openRanking,registers:openRegisters,renderAccount,rosterChanged,
+      return{init,go,back,search:openSearch,submitSearch,filterRanking,repaint:()=>{if(isPhone())render(screen)},ranking:openRanking,registers:openRegisters,renderAccount,rosterChanged,
         studentOpening,studentReady,studentFailed,studentClosed,syncGuard,closeStudent:()=>goHome(),
         page:openPage,sheet:openSheet,layer,credit:CREDIT,closePage,list:listHtml,put,skeleton,notice,isPhone,photo:frame,sized,known,houseOf};
     })();
@@ -7141,9 +7199,10 @@ function startGpRankingRefresh(){
       $('asRank').innerHTML=rankBadge(info.rank);
       phonePicture($('asPhoto'),PhoneApp.sized(info.photo||[],480),'Student photo','<b aria-hidden="true">'+escapeHtml((known(info.namaLatin)||' ').charAt(0))+'</b>');
       phonePicture($('asLogo'),info.logo||[],'','');
-      const house=PHONE_HOUSES[info.theme]||known(info.house);
-      $('asFacts').innerHTML=[house?'<b>'+escapeHtml(house)+'</b>':'',
-        loading?(info.namaLatin?escapeHtml(info.nomorId||''):''):known(info.grade)&&known(info.grade).toLowerCase()!==String(info.status||'').toLowerCase()?'<span'+(/[\p{Script=Han}]/u.test(info.grade)?' lang="ja"':'')+'>'+escapeHtml(info.grade)+'</span>':'',
+      /* the colours and the crest already tell the house, so the line starts with the ID */
+      const grade=loading?'':known(info.grade);
+      $('asFacts').innerHTML=[known(info.nomorId)&&(info.namaLatin||!loading)?'<b>'+escapeHtml(info.nomorId)+'</b>':'',
+        grade&&grade.toLowerCase()!==String(info.status||'').toLowerCase()?'<span'+(/[\p{Script=Han}]/u.test(grade)?' lang="ja"':'')+'>'+escapeHtml(grade)+'</span>':'',
         info.status?'<strong class="'+info.statusTone+'">'+escapeHtml(info.status)+'</strong>':''].filter(Boolean).join(' · ');
       $('asTranscript').disabled=Boolean(loading);
     }
@@ -8954,7 +9013,7 @@ async function requestPdf(mode,sheetName,button){
       }
       function rowHtml(row){
         const kanji=PhoneApp.known(row.namaKanji),away=GakuseiRoster.onLeave(row);
-        return '<li><button type="button" class="apRow" data-open-student="'+escapeHtml(row.nomorId)+'">'+PhoneApp.photo(row,160)+
+        return '<li><button type="button" class="apRow dorm-'+PhoneApp.houseOf(row)+'" data-open-student="'+escapeHtml(row.nomorId)+'">'+PhoneApp.photo(row,160)+
           '<span class="apWho"><strong>'+escapeHtml(row.namaLatin||'-')+(kanji?' <b lang="ja">('+escapeHtml(kanji)+')</b>':'')+'</strong>'+
           '<em>'+[row.nomorId,row.usernameX].map(PhoneApp.known).filter(Boolean).map(value=>'<i>'+escapeHtml(value)+'</i>').join('')+'</em></span>'+
           '<span class="apEnd '+(away?'is-warn':'is-good')+'">'+escapeHtml(GakuseiRoster.statusOf(row))+'</span></button></li>';
@@ -12275,11 +12334,12 @@ const SiteText=(()=>{
       ['menuAdmin','Admin login','line','LOGIN AS ADMIN',D,MENU],
       ['menuAdminText','Admin login, second line','line','For administrators and the developer',D,MENU],
       ['menuOut','Log out','line','LOG OUT',D,MENU]]},
-    {key:'search',store:'home',name:'Search',about:'The search page',fields:[
-      ['sAll','All tab','line','All',M,'#apIndexChips'],
-      ['sAlumni','Alumni tab and heading','line','Alumni',M,'#apIndexChips,#apIndexList'],
-      ['sRecent','Recent heading','line','Recently opened',M,'#apIndexList'],
-      ['sStudents','Students heading','line','Students',M,'#apIndexList']]},
+    {key:'search',store:'home',name:'Search',about:'What opens under the search box',fields:[
+      ['sRecent','Recent heading','line','Recent searches',M,'#apFind'],
+      ['sClear','Button that empties the list','line','Clear',M,'#apFind'],
+      ['sHint','Hint before typing','text','Type a name, kanji, Gakusei ID or X username.',M,'#apFind'],
+      ['sFound','Number of matches','line','{count} matches',M,'#apFind'],
+      ['sAlumni','Word beside an alumnus','line','Alumni',M,'#apFind']]},
     {key:'list',store:'home',name:'Student List',about:'The list of every student and its copy options',fields:[
       ['lAll','All students','line','All Gakusei','','#gakuseiRoster .rstName,#gakuseiRoster .rstTabs,.apRoster .apBar,.apRoster .apChips'],
       ['lSelect','Select button','line','Select','',PICK],
