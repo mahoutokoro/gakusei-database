@@ -9,6 +9,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
   <title>MAHOUTOKORO GAKUSEI DATABASE</title>
   <script>if(/[?&]record=[^&]/.test(location.search))document.documentElement.className="is-record"</script>
+  <script>(function(){var root=document.documentElement,last="";try{last=sessionStorage.getItem("lastGakuseiId")}catch(error){}if(!last&&!/[?&](record|id)=[^&]/.test(location.search)&&window.customElements&&window.matchMedia&&!matchMedia("(prefers-reduced-motion: reduce)").matches){root.classList.add("is-dawn");setTimeout(function(){root.classList.remove("is-dawn")},3600)}})()</script>
   <script>(function(){var api="https://script.google.com/macros/s/AKfycbzgr2KVBm9Iibql6pTqo-d5lrgddNYXOnpN4GC1cENGjSFnHBEBbmZHEDU7Cea2LvHy/exec",place="https://mahoutokoro.github.io/mahoutokoro-photos/data/",early=window.mahoutokoroEarly={},get=function(name){early[name]=fetch(place+name+".json",{credentials:"omit"}).then(function(answer){return answer.ok?answer.json():null}).catch(function(){return null})},last="";try{last=sessionStorage.getItem("lastGakuseiId")}catch(error){}if(window.fetch&&window.Promise){get("school");early.publication={url:api,at:Date.now(),answer:fetch(api+"?action=getPublicationSettings&_="+Date.now(),{credentials:"omit",cache:"no-store"}).then(function(answer){return answer.ok?answer.json():null}).catch(function(){return null})};if(last||/[?&](record|id)=[^&]/.test(location.search))get("semesters")}})()</script>
   <link rel="preconnect" href="https://docs.google.com" crossorigin>
   <link rel="preconnect" href="https://script.google.com" crossorigin>
@@ -17,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20261225-v226-cover">
+    <link rel="stylesheet" href="./style.css?v=20261225-v228-home">
 
 </head>
 <body class="front-mode">
@@ -108,7 +109,7 @@
     </section>
 
     <section id="adminHomePanel" class="adminHomePanel hidden" aria-label="Admin">
-      <span class="adSeal" lang="ja" aria-hidden="true">管</span>
+      <span class="adSeal" lang="ja" aria-hidden="true">管<magic-icon name="key" size="42"></magic-icon></span>
       <div class="adHome">
         <h2>Admin</h2>
         <p id="adminHomeText">Checking the latest settings…</p>
@@ -134,9 +135,9 @@
           </div>
         </header>
         <nav class="apMenu" aria-label="Menu">
-          <button type="button" onclick="PhoneApp.registers('promotion')"><b lang="ja" aria-hidden="true">進</b><span>Promotion</span></button>
-          <button type="button" onclick="PhoneApp.registers('graduated')"><b lang="ja" aria-hidden="true">卒</b><span>Graduated</span></button>
-          <button type="button" onclick="PhoneApp.go('account')"><b lang="ja" aria-hidden="true">鍵</b><span id="apMenuAccount">Login</span></button>
+          <button type="button" onclick="PhoneApp.registers('promotion')"><b aria-hidden="true"><magic-icon name="promotion" size="60"></magic-icon></b><span>Promotion</span></button>
+          <button type="button" onclick="PhoneApp.registers('graduated')"><b aria-hidden="true"><magic-icon name="graduated" size="60"></magic-icon></b><span>Graduated</span></button>
+          <button type="button" onclick="PhoneApp.go('account')"><b aria-hidden="true"><magic-icon name="key" size="60"></magic-icon></b><span id="apMenuAccount">Login</span></button>
         </nav>
         <div id="apHomeBody"></div>
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
@@ -147,7 +148,7 @@
 
       <section class="apScreen apRanking" data-ap-screen="ranking" aria-label="GP ranking" hidden>
         <div class="apPinned">
-          <header class="apBar"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>GP Ranking</h1></header>
+          <header class="apBar"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>GP Ranking</h1><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button></header>
           <div id="apRankChips" class="apChips is-four"></div>
         </div>
         <div id="apRankingBody"></div>
@@ -159,21 +160,21 @@
       </section>
 
       <section class="apScreen apRegisters" data-ap-screen="registers" aria-label="Registers" hidden>
-        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Registers</h1></header>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Registers</h1><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button></header>
         <section id="apRegPromotion" class="apCard" aria-label="Promotion Recap"></section>
         <section id="apRegGraduated" class="apCard is-wine" aria-label="Graduated Gakusei"></section>
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
       </section>
 
       <section class="apScreen apAccount" data-ap-screen="account" aria-label="Account" hidden>
-        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Account</h1></header>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.go('home')" aria-label="Back"></button><h1>Account</h1><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button></header>
         <div id="apAccountBody"></div>
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
       </section>
 
       <section id="apStudent" class="apScreen apStudent" data-ap-screen="student" aria-label="Student record" hidden>
         <i id="asTop" class="asTop" aria-hidden="true"></i>
-        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><a id="asX" class="asX" target="_blank" rel="noopener noreferrer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.75 3h3.070l-6.710 7.670L22 21h-6.180l-4.840-6.330L5.440 21H2.370l7.180-8.200L2 3h6.340l4.380 5.790L17.750 3Zm-1.080 16.200h1.700L7.420 4.700H5.600L16.670 19.200Z"/></svg></a></header>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><a id="asX" class="asX" target="_blank" rel="noopener noreferrer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.75 3h3.070l-6.710 7.670L22 21h-6.180l-4.840-6.330L5.440 21H2.370l7.180-8.200L2 3h6.340l4.380 5.790L17.750 3Zm-1.080 16.200h1.700L7.420 4.700H5.600L16.670 19.200Z"/></svg></a><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button></header>
         <div class="asHead">
           <span id="asLogo" class="asLogo" aria-hidden="true"></span>
           <div id="asPhoto" class="apPhoto asPhoto"></div>
@@ -364,7 +365,7 @@
         <div class="adTools">
           <button id="adRefresh" type="button" onclick="AdminDesk.refresh('all')">Refresh</button>
           <button class="adOut" type="button" onclick="adminLogout()">Log Out</button>
-          <button class="adminModalClose" type="button" onclick="closeAdminPanel()">CLOSE</button>
+          <button class="adminModalClose" type="button" onclick="closeAdminPanel()">CLOSE</button><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button>
         </div>
       </div>
 
@@ -432,7 +433,7 @@
           <h2 id="studentLoginModalTitle" data-site-text="login.title">Gakusei Login</h2>
           <p data-site-text="login.text">Login with the ID and password registered in the school system. SOA access is available only on your own student record.</p>
         </div>
-        <button class="studentLoginClose" type="button" onclick="closeStudentLoginModal()" aria-label="Close student login">CLOSE</button>
+        <button class="studentLoginClose" type="button" onclick="closeStudentLoginModal()" aria-label="Close student login">CLOSE</button><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button>
       </div>
 
       <form id="studentLoginForm" class="studentLoginForm" onsubmit="studentLogin(event)">
@@ -473,6 +474,7 @@
           <h2 id="documentReviewTitle" class="documentReviewTitle">DOCUMENT PREVIEW</h2>
           <div id="documentReviewSubtitle" class="documentReviewSubtitle">Review the document before downloading.</div>
         </div>
+        <button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button>
         <div class="documentReviewActions">
           <button id="documentDownloadButton" class="documentReviewDownload" type="button" onclick="downloadReviewedDocumentAsPdf()">DOWNLOAD AS PDF</button>
           <button id="documentPngButton" class="documentReviewPng" type="button" onclick="downloadReviewedDocumentAsPng()">DOWNLOAD AS PNG</button>
@@ -513,7 +515,7 @@
           <h2 id="devotedFileModalTitle" class="devotedFileTitle">Devoted Student Kōron</h2>
           <div class="devotedFileNotice">Kōron preview only. This page does not provide a download action.</div>
         </div>
-        <button class="devotedFileClose" type="button" onclick="closeDevotedStudentFile()">CLOSE</button>
+        <button class="devotedFileClose" type="button" onclick="closeDevotedStudentFile()">CLOSE</button><button class="apHomeGo" type="button" onclick="PhoneApp.home()" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.800 11.300C6 10.300 9.400 7.700 12 4.300c2.600 3.400 6 6 9.200 7M5.700 10.600V19.200h12.600V10.600M9.900 19v-4.700h4.200V19"/></svg></button>
       </div>
       <div id="devotedFileViewer" class="devotedFileViewer"></div>
       <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
@@ -522,7 +524,7 @@
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20261225-v226-cover" defer></script>
+    <script src="./script.js?v=20261225-v228-home" defer></script>
 
 </body>
 </html>
