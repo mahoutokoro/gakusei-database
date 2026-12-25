@@ -9,11 +9,15 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
   <title>MAHOUTOKORO GAKUSEI DATABASE</title>
   <script>if(/[?&]record=[^&]/.test(location.search))document.documentElement.className="is-record"</script>
+  <script>(function(){var api="https://script.google.com/macros/s/AKfycbzgr2KVBm9Iibql6pTqo-d5lrgddNYXOnpN4GC1cENGjSFnHBEBbmZHEDU7Cea2LvHy/exec",place="https://mahoutokoro.github.io/mahoutokoro-photos/data/",early=window.mahoutokoroEarly={},get=function(name){early[name]=fetch(place+name+".json",{credentials:"omit"}).then(function(answer){return answer.ok?answer.json():null}).catch(function(){return null})},last="";try{last=sessionStorage.getItem("lastGakuseiId")}catch(error){}if(window.fetch&&window.Promise){get("school");early.publication={url:api,at:Date.now(),answer:fetch(api+"?action=getPublicationSettings&_="+Date.now(),{credentials:"omit",cache:"no-store"}).then(function(answer){return answer.ok?answer.json():null}).catch(function(){return null})};if(last||/[?&](record|id)=[^&]/.test(location.search))get("semesters")}})()</script>
+  <link rel="preconnect" href="https://docs.google.com" crossorigin>
+  <link rel="preconnect" href="https://script.google.com" crossorigin>
+  <link rel="preconnect" href="https://images.weserv.nl" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20261225-v221-share">
+    <link rel="stylesheet" href="./style.css?v=20261225-v224-flight">
 
 </head>
 <body class="front-mode">
@@ -85,11 +89,12 @@
           <div class="eyebrow jp">魔法所's</div>
           <h1 class="mainTitle"><span>GAKUSEI</span> <span>DATABASE</span></h1>
           <div class="searchBar">
-            <input id="idInput" placeholder="Type your Gakusei ID number" autocomplete="off">
-            <button id="searchButton" type="button" onclick="searchGakusei()" aria-label="Search Gakusei data">
+            <input id="idInput" type="text" placeholder="Name, username or Gakusei ID" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-label="Search by name, username or Gakusei ID" aria-autocomplete="list" aria-expanded="false" aria-controls="deskFind">
+            <button id="searchButton" type="button" onclick="DeskSearch.submit()" aria-label="Search Gakusei data">
               <span class="desktopSearchText">SEARCH DATA</span>
               <span class="mobileSearchIcon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.8"></circle><path d="m14.9 14.9 4.6 4.6"></path></svg></span>
             </button>
+            <div id="deskFind" class="deskFind" hidden></div>
           </div>
           <p class="heroNote jp" data-site-text="home.note">データは、学校システムに登録されている識別番号に基づいて表示されます。</p>
           <div id="statusLine" class="statusLine"></div>
@@ -168,7 +173,7 @@
 
       <section id="apStudent" class="apScreen apStudent" data-ap-screen="student" aria-label="Student record" hidden>
         <i id="asTop" class="asTop" aria-hidden="true"></i>
-        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><button id="asTranscript" class="apLink" type="button" disabled>See Academic Records</button><a id="asX" class="asX" target="_blank" rel="noopener noreferrer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.75 3h3.070l-6.710 7.670L22 21h-6.180l-4.840-6.330L5.440 21H2.370l7.180-8.200L2 3h6.340l4.380 5.790L17.750 3Zm-1.080 16.200h1.700L7.420 4.700H5.600L16.670 19.200Z"/></svg></a></header>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><a id="asX" class="asX" target="_blank" rel="noopener noreferrer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.75 3h3.070l-6.710 7.670L22 21h-6.180l-4.840-6.330L5.440 21H2.370l7.180-8.200L2 3h6.340l4.380 5.790L17.750 3Zm-1.080 16.200h1.700L7.420 4.700H5.600L16.670 19.200Z"/></svg></a></header>
         <div class="asHead">
           <span id="asLogo" class="asLogo" aria-hidden="true"></span>
           <div id="asPhoto" class="apPhoto asPhoto"></div>
@@ -180,6 +185,7 @@
           </div>
         </div>
         <div id="asTiles" class="asTiles"></div>
+        <button id="asTranscript" class="asBook" type="button"><i class="asBookPic" aria-hidden="true"></i><span>See Academic Records</span><svg class="asBookGo" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 1l6 6-6 6"/></svg></button>
         <div id="asJourney" class="asJourney"></div>
         <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
         <div id="asMascot" class="asMascot" aria-hidden="true"></div>
@@ -516,7 +522,7 @@
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20261225-v221-share" defer></script>
+    <script src="./script.js?v=20261225-v224-flight" defer></script>
 
 </body>
 </html>
