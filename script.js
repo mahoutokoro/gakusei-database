@@ -4287,7 +4287,7 @@ function detectTaNenseiFromAcademicBlock(displayValues, studentRowIndex, semeste
    the closed site. Everything is a row of SITE TEXT, written only by
    Foto_dan_Teks.gs. Without a row the original of this file counts.
    ===================================================================== */
-const SITE_VERSION='20261225-v224-flight';
+const SITE_VERSION='20261225-v226-cover';
 const SiteSettings=(()=>{
   const KEYS=['sources','images','switches','maintenance'];
   const now={sources:{},images:{},switches:{},maintenance:{}};
@@ -11515,7 +11515,7 @@ const BookPages=(()=>{
     x.save();x.shadowColor='rgba(0,0,0,.6)';x.shadowOffsetY=-1.2*pen.k;A.rule(x,cx,y,150,A.foil(x,cx-150,y-20,cx+150,y+20));x.restore();
     const name=known(student.namaLatin)||'',n={size:29,face:TITLE,weight:500},ns=pen.fit(name,max,n,18);
     pen.text(name,cx,y+56,Object.assign({},n,{size:ns,align:'center',foil:true}));
-    if(book.under)pen.text(book.under,cx,y+88,{size:22,italic:true,align:'center',foil:true});
+    if(book.under){const year=CJK.test(book.under);pen.text(book.under,cx+(year?1:0),y+(year?94:88),year?{size:27,face:TITLE,weight:500,track:2,align:'center',foil:true}:{size:22,italic:true,align:'center',foil:true})}
     edges(x,BW,BH,'left');
   }
   function back(pen,book){
@@ -11606,12 +11606,12 @@ const BookView=(()=>{
     else opened(x,k,index,book.pages,log,SHEET_W/2);
     return c;
   }
-  /* one semester in one landscape picture: the closed book, and beside it the
+  /* one semester in one landscape picture: the closed book with the year of that time, and beside it the
      profile with that semester (a very full semester adds a second opening) */
   const EDGE=64,ROOM=58;
   function poster(number,k,log){
     const own=book.singles[number],most=own.pages.length/2,wide=EDGE*2+BW+most*(ROOM+BW*2),most_k=Math.min(k,Math.sqrt(16e6/(wide*SHEET_H))),[c,x]=board(wide,SHEET_H,most_k);
-    shut(x,most_k,true,log,EDGE,(SHEET_H-BH)/2,own.term);
+    shut(x,most_k,true,log,EDGE,(SHEET_H-BH)/2,own.year);
     for(let step=0;step<most;step++)opened(x,most_k,step+1,own.pages,log,EDGE+BW+(step+1)*ROOM+(step*2+1)*BW);
     return c;
   }
