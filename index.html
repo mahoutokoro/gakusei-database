@@ -13,10 +13,20 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20261225-v218-short">
+    <link rel="stylesheet" href="./style.css?v=20261225-v221-share">
 
 </head>
 <body class="front-mode">
+  <div id="closedBar" class="closedBar" hidden><span>The site is closed. Only you can see it.</span><button type="button" onclick="openMaintenance()">Open the site</button></div>
+  <div id="closedDoor" class="recordDoor closedDoor" role="status" hidden>
+    <img src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w300" alt="">
+    <strong>Under maintenance</strong>
+    <span id="closedText"></span>
+    <em id="closedWhen" hidden></em>
+    <b class="closedLine" aria-hidden="true"></b>
+    <button id="closedIn" type="button" onclick="openDeveloperDoor()">Developer</button>
+    <small>Developed by <b>Ryoumen Shō</b></small>
+  </div>
   <div id="recordDoor" class="recordDoor" role="status" aria-live="polite">
     <img src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w300" alt="">
     <strong id="recordDoorTitle">Opening the academic records</strong>
@@ -179,13 +189,7 @@
       <div id="phoneToast" class="phoneToast" role="status" aria-live="polite"></div>
     </div>
 
-    <div id="dormMascotStage" class="dormMascotStage hidden" aria-hidden="true">
-      <div class="dormMascotPerspective"><div id="dormMascotBody" class="dormMascotBody"></div></div>
-      <div class="dormMascotSparkTrail">
-        <i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i><i style="--i:7"></i>
-      </div>
-    </div>
-    <div id="dormMascotParticleLayer" class="dormMascotParticleLayer" aria-hidden="true"></div>
+    <div id="houseSpirit" class="houseSpirit hidden" aria-hidden="true"></div>
 
     <section id="gakuseiRoster" aria-labelledby="gakuseiRosterTitle">
       <div class="rstHead">
@@ -286,6 +290,7 @@
         <div id="graduatedWideSections" class="graduatedWideSections hidden" aria-live="polite"></div>
       </div>
     </section>
+    <div id="deskMascot" class="deskMascot" aria-hidden="true"></div>
     <footer class="footer">Developed by <span class="footerBrand">Ryoumen Shō</span></footer>
   </main>
 
@@ -399,6 +404,12 @@
         <div id="adPageLogins" class="adKeys adLogins" hidden></div>
         <div id="adPageText" class="adTexts" hidden></div>
         <div id="adPageOfficials" class="adKeys adOfficials" hidden></div>
+        <div id="adPageImages" class="adKeys dkPage" hidden></div>
+        <div id="adPageSwitches" class="adKeys dkPage" hidden></div>
+        <div id="adPageSources" class="adKeys dkPage" hidden></div>
+        <div id="adPageProject" class="adKeys dkPage" hidden></div>
+        <div id="adPageHealth" class="adKeys dkPage" hidden></div>
+        <div id="adPageHistory" class="adKeys dkPage" hidden></div>
         <div id="adPageKeys" class="adKeys" hidden></div>
         <button class="adBtn is-quiet adOutLast" type="button" onclick="adminLogout()">Log Out</button>
       </div>
@@ -505,7 +516,7 @@
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20261225-v218-short" defer></script>
+    <script src="./script.js?v=20261225-v221-share" defer></script>
 
 </body>
 </html>
