@@ -40,7 +40,7 @@ const GakuseiDataService = (() => {
     ACHIEVEMENT_READ_CONCURRENCY: 2,
 
     /*
-     * CONTRIBUTIONS is used only in the Academic Transcript.
+     * CONTRIBUTIONS is used only in the Academic Records book.
      * A = Gakusei ID, C = Office/Event, D = Contribution, E = Semester.
      */
     CONTRIBUTION_SPREADSHEET_ID: '1uOyng0C-gRZ4sFeGnH4nhhslb5Xb4oa8RJZjnLCObCU',
@@ -330,9 +330,9 @@ const GakuseiDataService = (() => {
       }
     }
 
-    const contributions = normalizedMode === 'transcript' && master.isGraduated
+    const contributions = normalizedMode === 'transcript'
       ? await safeResult(
-          () => getTranscriptContributionsById(master.studentId, available),
+          () => getTranscriptContributionsById(master, available),
           []
         )
       : [];
@@ -342,7 +342,7 @@ const GakuseiDataService = (() => {
       : [];
 
     const fileName = normalizedMode === 'transcript'
-      ? `MAHOUTOKORO_ACADEMIC_TRANSCRIPT_${master.studentId}.pdf`
+      ? `MAHOUTOKORO_ACADEMIC_RECORDS_${master.studentId}.pdf`
       : `MAHOUTOKORO_STUDENT_ACADEMIC_RECORD_${master.studentId}_${records[0].sheetName}.pdf`;
 
     return {
@@ -1532,15 +1532,8 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
     return safeRecords;
   }
 
-  /*
-   * V174 — achievements that have no Academic Record to sit on.
-   * A student who has finished 6 Nensei has no row in the later A.R. value
-   * sheets, but can still earn achievements there. Those tabs of the
-   * achievement spreadsheet are read directly and returned separately: they
-   * belong to the Academic Transcript only, not to the semester timeline.
-   */
-  async function readUnrecordedAchievements(academicData, master) {
-    const recorded = ((academicData && academicData.records) || [])
+  function recordedSemesters(records) {
+    return (records || [])
       .filter(record => record && record.recordType !== 'GRADUATED_DEVOTED')
       .map(record => ({
         number: extractSemesterNumber(record.sheetName || record.semesterTitle),
@@ -1549,6 +1542,31 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
       }))
       .filter(record => record.number >= 0)
       .sort((a, b) => a.number - b.number);
+  }
+
+  /* 7 Nensei once the records have ended there, otherwise the year the
+     student was in at that time. */
+  function nenseiTimeline(records, master) {
+    const recorded = recordedSemesters(records);
+    const last = recorded[recorded.length - 1];
+    const currentLevel = master.isGraduated ? 7 : extractMasterGradeNensei(master.currentGrade);
+    return number => {
+      const before = recorded.filter(record => record.number < number && record.nensei).pop();
+      const reached = before ? before.nensei + (before.promoted ? 1 : 0) : 0;
+      if (!last || number > last.number) return Math.min(7, Math.max(reached, currentLevel));
+      return Math.min(7, reached || recorded[0].nensei);
+    };
+  }
+
+  /*
+   * V174 — achievements that have no Academic Record to sit on.
+   * A student who has finished 6 Nensei has no row in the later A.R. value
+   * sheets, but can still earn achievements there. Those tabs of the
+   * achievement spreadsheet are read directly and returned separately: they
+   * belong to the Academic Transcript only, not to the semester timeline.
+   */
+  async function readUnrecordedAchievements(academicData, master) {
+    const recorded = recordedSemesters(academicData && academicData.records);
     const latest = extractSemesterNumber(academicData && academicData.latestSemesterTitle);
     if (latest < 0) return [];
 
@@ -1558,16 +1576,7 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
       if (!known.has(number)) missing.push(number);
     }
 
-    /* 7 Nensei once the records have ended there, otherwise the year the
-       student was in at that time. */
-    const last = recorded[recorded.length - 1];
-    const currentLevel = master.isGraduated ? 7 : extractMasterGradeNensei(master.currentGrade);
-    const levelAt = number => {
-      const before = recorded.filter(record => record.number < number && record.nensei).pop();
-      const reached = before ? before.nensei + (before.promoted ? 1 : 0) : 0;
-      if (!last || number > last.number) return Math.min(7, Math.max(reached, currentLevel));
-      return Math.min(7, reached || recorded[0].nensei);
-    };
+    const levelAt = nenseiTimeline(academicData && academicData.records, master);
 
     const found = await mapLimit(missing, 4, async number => {
       try {
@@ -1652,8 +1661,8 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
     return [];
   }
 
-  async function getTranscriptContributionsById(studentId, academicRecords) {
-    const normalizedStudentId = normalizeId(studentId);
+  async function getTranscriptContributionsById(master, academicRecords) {
+    const normalizedStudentId = normalizeId(master.studentId);
     if (!normalizedStudentId) return [];
 
     const table = await fetchTable({
@@ -1663,6 +1672,9 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
     });
 
     const semesterMap = buildContributionSemesterNenseiMap(academicRecords);
+    /* no record for that semester: 7 Nensei for alumni, otherwise the year the student was in */
+    const levelAt = nenseiTimeline(academicRecords, master);
+    const yearAt = number => master.isGraduated ? '7 NENSEI' : number == null ? '-' : `${levelAt(number) || '-'} NENSEI`;
     const contributions = [];
     const displayRows = Array.isArray(table.display) ? table.display : [];
     const rawRows = Array.isArray(table.raw) ? table.raw : [];
@@ -1718,8 +1730,9 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
       contributions.push({
         officeEvent: officeEvent || '-',
         contribution: contribution || '-',
-        nensei: formatContributionNensei(semesterInfo, semesterMap),
-        semester: formatContributionSemester(semesterInfo, semesterSource)
+        nensei: formatContributionNensei(semesterInfo, semesterMap, yearAt),
+        semester: formatContributionSemester(semesterInfo, semesterSource),
+        semesters: semesterInfo.numbers
       });
     }
 
@@ -1787,14 +1800,13 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
     return String(source || '').trim() || '-';
   }
 
-  function formatContributionNensei(info, semesterMap) {
+  function formatContributionNensei(info, semesterMap, yearAt) {
     const parsed = info || { type: 'text', numbers: [] };
     const map = semesterMap instanceof Map ? semesterMap : new Map();
-    const fallbackNensei = '7 NENSEI';
 
     if (parsed.type === 'range') {
       const mapped = parsed.numbers
-        .map(number => map.get(number) || fallbackNensei);
+        .map(number => map.get(number) || yearAt(number));
       const unique = mapped.filter((value, index) => index === 0 || value !== mapped[index - 1]);
       return unique.length === 1
         ? unique[0]
@@ -1803,17 +1815,17 @@ function restoreFailedAcademicRecords(studentId, records, failedSheetNames) {
 
     if (parsed.type === 'list') {
       const mapped = parsed.numbers
-        .map(number => map.get(number) || fallbackNensei);
+        .map(number => map.get(number) || yearAt(number));
       return mapped
         .filter((value, index) => index === 0 || value !== mapped[index - 1])
         .join(', ');
     }
 
     if (parsed.type === 'single') {
-      return map.get(parsed.numbers[0]) || fallbackNensei;
+      return map.get(parsed.numbers[0]) || yearAt(parsed.numbers[0]);
     }
 
-    return fallbackNensei;
+    return yearAt(null);
   }
 
   async function readAcademicSemesterRecord(sheetName, studentId, dormCode, bypassCache = false) {
@@ -3306,7 +3318,14 @@ function detectTaNenseiFromAcademicBlock(displayValues, studentRowIndex, semeste
     /* GitHub Pages needs a minute for a new file; until then the raw address is quicker */
     return Date.now()-(Date.parse(entry.updatedAt)||0)<OWN_PHOTO_HOLD_MS?[raw,main]:[main,raw];
   }
+  /* the photo of the school system, also when another one lies on top of it */
+  const originalValues=new Map();
+  function originalPhoto(studentId){
+    const value=originalValues.get(normalizeId(studentId));
+    return value?buildMediaInfo(value,'w1600').previewUrls||[]:[];
+  }
   function buildPhotoInfo(studentId,value,size){
+    if(value)originalValues.set(normalizeId(studentId),value);
     const original=buildMediaInfo(value,size),entry=ownPhoto(studentId);
     if(!entry)return original;
     const urls=ownPhotoUrls(entry,size);
@@ -3803,7 +3822,10 @@ function detectTaNenseiFromAcademicBlock(displayValues, studentRowIndex, semeste
     ownPhoto,
     ownPhotoList,
     noteOwnPhoto,
-    getSiteText
+    getSiteText,
+    originalPhoto,
+    driveImageUrls: makeDriveImageUrls,
+    schoolStamps: () => ({headmasterStampUrls: makeDriveImageUrls(CONFIG.HEADMASTER_STAMP_ID, 'w1000'), studentAffairsStampUrls: makeDriveImageUrls(CONFIG.STUDENT_AFFAIRS_STAMP_ID, 'w1000')})
   };
 })();
 
@@ -4338,7 +4360,7 @@ const AcademicPublicationControl=(()=>{
 })();
 
 
-const AUTO_REFRESH_MS=60000;let currentStudentId='',refreshTimer=null,gpRankingTimer=null,gpRankingLoadToken=0,pdfBusy=false,promotionData=null,promotionPublishedCatalog=[],promotionCatalogLatestNumber=-1,promotionLoadToken=0,currentTheme='front',currentDocumentReview=null,academicLoadToken=0,currentAcademicReady=false,academicLoadPromise=null;
+const AUTO_REFRESH_MS=60000;let currentStudentId='',currentStudentName='',refreshTimer=null,gpRankingTimer=null,gpRankingLoadToken=0,pdfBusy=false,promotionData=null,promotionPublishedCatalog=[],promotionCatalogLatestNumber=-1,promotionLoadToken=0,currentTheme='front',currentDocumentReview=null,academicLoadToken=0,currentAcademicReady=false,academicLoadPromise=null;
 
 /* =========================================================
    V111 — GAKUSEI LOGIN + SOA FRONTEND BRIDGE
@@ -4505,6 +4527,40 @@ const StudentPortalAuth=(()=>{
     }finally{if(timer)clearTimeout(timer)}
   }
 
+  /* The login stays on this device until Log Out. A session of the server ends
+     by itself after some hours; "keep" is a random key that only opens a new
+     one (never the password), and stops working when the password changes. */
+  const KEEP_KEY='mahoutokoro-gakusei-login-v2';
+  let keep='',renewing=null;
+  function remember(){
+    try{localStorage.setItem(KEEP_KEY,JSON.stringify({token,keep,student}))}catch(error){safeSessionSet(SOA_PORTAL_CONFIG.TOKEN_KEY,token)}
+  }
+  function recall(){
+    try{const kept=JSON.parse(localStorage.getItem(KEEP_KEY)||'null');if(kept&&typeof kept==='object'&&kept.token)return kept}catch(error){}
+    const old=String(safeSessionGet(SOA_PORTAL_CONFIG.TOKEN_KEY)||'').trim();
+    return old?{token:old}:null;
+  }
+  const personOf=source=>({id:String(source.id||''),name:String(source.name||'')});
+  /* true when a new session was opened */
+  function renew(){
+    if(!keep)return Promise.resolve(false);
+    if(!renewing)renewing=(async()=>{
+      try{
+        const result=await post({action:'resumeLogin',keep});
+        if(result&&result.success&&result.token&&result.student){token=String(result.token);student=personOf(result.student);remember();return true}
+        if(result&&result.gone)clearLocal();
+      }catch(error){}
+      return false;
+    })().finally(()=>{renewing=null});
+    return renewing;
+  }
+  const ended=result=>Boolean(result)&&result.success===false&&(result.authenticated===false||/log ?in|session|sesi|expired|unauthori[sz]ed/i.test(String(result.message||'')));
+  /* a command of the student; a session that has run out is renewed once */
+  async function ask(params){
+    const result=await post(Object.assign({},params,{token}));
+    return ended(result)&&await renew()?post(Object.assign({},params,{token})):result;
+  }
+
   function clearApplications(){applications=[];applicationsCurrentSemester='';applicationsLoadedAt=0}
   function reconcileSubmittedCacheWithApplications(){
     if(!student||!student.id)return;
@@ -4531,9 +4587,9 @@ const StudentPortalAuth=(()=>{
   async function refreshApplications(force=false){
     if(!isAuthenticated()){clearApplications();return[]}
     if(!force&&applicationsLoadedAt&&Date.now()-applicationsLoadedAt<30000)return applications.slice();
-    const result=await post({action:'getMySOAApplications',token});
+    const result=await ask({action:'getMySOAApplications'});
     if(!result||result.success===false){
-      if(result&&result.authenticated===false)clearLocal();
+      if(result&&result.authenticated===false&&!keep)clearLocal();
       throw new Error(result&&result.message?result.message:'SOA application history could not be loaded.');
     }
     return applyApplications(result);
@@ -4552,39 +4608,51 @@ const StudentPortalAuth=(()=>{
   }
 
   function clearLocal(){
-    token='';student=null;clearApplications();safeSessionRemove(SOA_PORTAL_CONFIG.TOKEN_KEY);syncStudentAuthUi();
+    token='';student=null;keep='';clearApplications();safeSessionRemove(SOA_PORTAL_CONFIG.TOKEN_KEY);
+    try{localStorage.removeItem(KEEP_KEY)}catch(error){}
+    syncStudentAuthUi();
   }
 
   async function restore(){
     if(restorePromise)return restorePromise;
     restorePromise=(async()=>{
-      const saved=String(safeSessionGet(SOA_PORTAL_CONFIG.TOKEN_KEY)||'').trim();
+      const kept=recall(),saved=kept?String(kept.token||''):'';
       if(!saved){syncStudentAuthUi();return false}
+      keep=String(kept.keep||'');
       try{
         const result=await post({action:'checkSession',token:saved});
-        if(!result||!result.success||!result.authenticated||!result.student){clearLocal();return false}
-        token=saved;
-        student={id:String(result.student.id||''),name:String(result.student.name||'')};
+        if(result&&result.success&&result.authenticated&&result.student){token=saved;student=personOf(result.student);remember();safeSessionRemove(SOA_PORTAL_CONFIG.TOKEN_KEY)}
+        else if(!keep){clearLocal();return false}
+        else if(!await renew()){
+          /* no answer just now: still the same student, the next command tries again */
+          if(!keep)return false;
+          token=saved;student=kept.student&&kept.student.id?personOf(kept.student):null;
+          syncStudentAuthUi();
+          return isAuthenticated();
+        }
         try{await refreshApplications(true)}catch(error){}
         syncStudentAuthUi();
         return true;
       }catch(error){
+        /* offline: the login stays */
         token=saved;
+        if(kept.student&&kept.student.id)student=personOf(kept.student);
         syncStudentAuthUi();
-        return false;
+        return isAuthenticated();
       }
     })();
     return restorePromise;
   }
 
   async function login(studentId,password){
-    const result=await post({action:'login',studentId,password});
+    const result=await post({action:'login',studentId,password,keep:'1'});
     if(!result||!result.success||!result.token||!result.student){
       throw new Error(result&&result.message?result.message:'Login failed.');
     }
     token=String(result.token);
-    student={id:String(result.student.id||''),name:String(result.student.name||'')};
-    safeSessionSet(SOA_PORTAL_CONFIG.TOKEN_KEY,token);
+    student=personOf(result.student);
+    keep=String(result.keep||'');
+    remember();
     clearApplications();
     try{await refreshApplications(true)}catch(error){}
     syncStudentAuthUi();
@@ -4592,9 +4660,9 @@ const StudentPortalAuth=(()=>{
   }
 
   async function logout(){
-    const previous=token;
+    const previous=token,key=keep;
     clearLocal();
-    if(previous){try{await post({action:'logout',token:previous})}catch(error){}}
+    if(previous){try{await post({action:'logout',token:previous,keep:key})}catch(error){}}
     return true;
   }
 
@@ -4643,8 +4711,8 @@ const StudentPortalAuth=(()=>{
   async function submitSOA(payload){
     if(!isAuthenticated())throw new Error('Please login first.');
     if(!matchesStudent(currentStudentId))throw new Error('SOA is only available on the authenticated Gakusei record.');
-    const result=await post({
-      action:'submitSOA',token,
+    const result=await ask({
+      action:'submitSOA',
       soaSemester:payload&&payload.soaSemester||'',
       originalMark:payload&&payload.originalMark||'',
       subject:payload&&payload.subject||''
@@ -4663,8 +4731,8 @@ const StudentPortalAuth=(()=>{
   async function cancelSOA(payload){
     if(!isAuthenticated())throw new Error('Please login first.');
     if(!matchesStudent(currentStudentId))throw new Error('SOA cancellation is only available on the authenticated Gakusei record.');
-    const result=await post({
-      action:'cancelSOA',token,
+    const result=await ask({
+      action:'cancelSOA',
       soaSemester:payload&&payload.soaSemester||'',
       subject:payload&&payload.subject||''
     });
@@ -4701,8 +4769,16 @@ const StudentPortalAuth=(()=>{
     const set=loadSubmitted();set.delete(key);safeSessionSet(SOA_PORTAL_CONFIG.SUBMITTED_KEY,JSON.stringify(Array.from(set)));
   }
 
+  /* Log Out or a login in another tab counts here too */
+  window.addEventListener('storage',event=>{
+    if(event.key!==KEEP_KEY)return;
+    if(!event.newValue){if(token)clearLocal();return}
+    const kept=recall();
+    if(kept&&kept.student&&kept.token!==token){token=String(kept.token);keep=String(kept.keep||'');student=personOf(kept.student);clearApplications();syncStudentAuthUi()}
+  });
+
   return{
-    restore,login,logout,submitSOA,cancelSOA,refreshApplications,
+    renew,restore,login,logout,submitSOA,cancelSOA,refreshApplications,
     current,token:()=>token,isAuthenticated,matchesStudent,isSubmitted,markSubmitted,unmarkSubmitted,
     findApplication,getApplications:()=>applications.slice(),getApplicationsCurrentSemester:()=>applicationsCurrentSemester
   };
@@ -4742,6 +4818,7 @@ function syncGeneralLogoutOption(){
   const adminActive=AcademicPublicationControl.isAdmin();
   const visible=studentActive||adminActive;
   item.classList.toggle('hidden',!visible);
+  PhotoStudio.sync();
   if(title)title.textContent='LOG OUT';
   if(description){
     description.textContent=studentActive&&adminActive
@@ -5449,7 +5526,7 @@ async function cancelSOAFromAcademic(record,subject,button){
               :'<button type="button" class="apButton is-gold" onclick="openStudentLoginFromGeneralMenu()">Login as Gakusei</button>')+
           '</div>'+
           '<div class="apCard apLines">'+
-            (signedIn&&GakuseiDataService.ownPhotosReady()?'<button type="button" onclick="PhotoStudio.open()"><strong>'+escapeHtml(SiteText.get('photo.title'))+'</strong><em>Choose the photo on your record</em></button>':'')+
+            (signedIn&&GakuseiDataService.ownPhotosReady()?'<button type="button" onclick="PhotoStudio.openMine()"><strong>'+escapeHtml(SiteText.get('photo.title'))+'</strong><em>Choose the photo on your record</em></button>':'')+
             (signedIn?'<button type="button" onclick="openStudentLoginFromGeneralMenu()"><strong>Session details</strong><em>What this session can do</em></button>':'')+
             '<button type="button" onclick="openAdminFromGeneralMenu()"><strong>'+(AcademicPublicationControl.isDeveloper()?'Developer':admin?'Admin':'Login as Admin')+'</strong><em>'+(admin?AdminDesk.summary()||'Academic Records and SOA requests':'For administrators and the developer')+'</em></button>'+
             (signedIn||admin?'<button type="button" class="is-danger" onclick="logoutFromGeneralMenu()"><strong>Log out</strong><em>End the active session</em></button>':'')+
@@ -5544,7 +5621,7 @@ async function cancelSOAFromAcademic(record,subject,button){
         document.body.classList.remove('has-page');
         const row=find(id);
         if(row)applyTheme(houseOf(row));
-        renderPhoneHead(row?{namaLatin:row.namaLatin,namaKanji:row.namaKanji,nomorId:row.nomorId,rank:row.alumni?'':row.studentRank,photo:photosOf(row),logo:row.crestUrls||row.dormLogoUrls||[],theme:houseOf(row)}:{nomorId:id},true);
+        renderPhoneHead(row?{namaLatin:row.namaLatin,namaKanji:row.namaKanji,nomorId:row.nomorId,rank:row.alumni?'':row.studentRank,x:row.usernameXLink,photo:photosOf(row),logo:row.crestUrls||row.dormLogoUrls||[],theme:houseOf(row)}:{nomorId:id},true);
         phoneRecordWaiting();
         paint();
         window.scrollTo(0,0);
@@ -5674,6 +5751,7 @@ async function cancelSOAFromAcademic(record,subject,button){
     });
 
     window.addEventListener('load',()=>{
+      if(RecordLink.active){RecordLink.start();return}
       renderDecorations('front');
 
       $('idInput').addEventListener('keydown',e=>{
@@ -6278,6 +6356,7 @@ function startGpRankingRefresh(){
 
       $('resultSection').classList.remove('hidden');
       currentStudentId=d.nomorId||'';
+      currentStudentName=d.namaLatin||'';
       safeSessionSet('lastGakuseiId',currentStudentId);
       PhotoStudio.sync();
       const url=new URL(location.href);url.searchParams.set('id',currentStudentId);safeReplaceUrl(url);
@@ -6328,7 +6407,7 @@ function startGpRankingRefresh(){
       currentAcademicReady=false;
       text('academicCount','LOADING...');
       $('transcriptButton').disabled=false;
-      $('transcriptButton').textContent='PREPARE ACADEMIC TRANSCRIPT';
+      $('transcriptButton').textContent='PREPARE ACADEMIC RECORDS';
       $('academicRecords').innerHTML=
         '<div class="academicLoading" role="status" aria-live="polite">'+
           '<div class="academicLoadingOrb" aria-hidden="true"></div>'+
@@ -6344,14 +6423,14 @@ function startGpRankingRefresh(){
     function markAcademicRefreshing(){
       text('academicCount','CHECKING UPDATES...');
       $('transcriptButton').disabled=false;
-      $('transcriptButton').textContent='VIEW ACADEMIC TRANSCRIPT';
+      $('transcriptButton').textContent='VIEW ACADEMIC RECORDS';
     }
 
     function showAcademicError(message){
       currentAcademicReady=false;
       text('academicCount','UNAVAILABLE');
       $('transcriptButton').disabled=false;
-      $('transcriptButton').textContent='RETRY ACADEMIC TRANSCRIPT';
+      $('transcriptButton').textContent='RETRY ACADEMIC RECORDS';
       $('academicRecords').innerHTML='<div class="empty">'+escapeHtml(message||'Academic Records could not be loaded.')+'</div>';
       renderMobileAcademicError(message||'Academic Records could not be loaded.');
       setStatus('Academic record error: '+(message||'Unable to load.'));
@@ -7205,6 +7284,10 @@ function startGpRankingRefresh(){
         grade&&grade.toLowerCase()!==String(info.status||'').toLowerCase()?'<span'+(/[\p{Script=Han}]/u.test(grade)?' lang="ja"':'')+'>'+escapeHtml(grade)+'</span>':'',
         info.status?'<strong class="'+info.statusTone+'">'+escapeHtml(info.status)+'</strong>':''].filter(Boolean).join(' · ');
       $('asTranscript').disabled=Boolean(loading);
+      const account=$('asX'),link=/^https?:/i.test(info.x||'')?info.x:'';
+      account.hidden=!link;
+      if(link){account.href=link;account.setAttribute('aria-label','Open the X account of '+(info.namaLatin||info.nomorId))}
+      else account.removeAttribute('href');
     }
 
     /* the moment a record is opened: name and photo are known, the rest loads */
@@ -7222,7 +7305,7 @@ function startGpRankingRefresh(){
       phoneRecord.data=d;
       phoneRecord.status=phoneCase(state.label||'Active');
       renderPhoneHead({
-        namaLatin:d.namaLatin,namaKanji:d.namaKanji,nomorId:d.nomorId,photo:mediaImageUrls(d.foto),rank:state.theme==='graduated'?'':d.rank,
+        namaLatin:d.namaLatin,namaKanji:d.namaKanji,nomorId:d.nomorId,photo:mediaImageUrls(d.foto),rank:state.theme==='graduated'?'':d.rank,x:d.usernameXLink,
         theme:gpDormClass(house.theme||house.code||house.name||'').slice(5),house:phoneCase(house.name||'',true),
         logo:[...(Array.isArray(house.logoUrls)?house.logoUrls:[]),house.logoUrl],
         grade:phoneGrade(d.tingkatKelas),
@@ -7392,7 +7475,8 @@ function startGpRankingRefresh(){
 
     function phoneSemesterEntry(item,index){
       const entry=document.createElement('li'),name=escapeHtml(item.title);
-      entry.className='ajEntry'+(item.tone?' is-'+item.tone:'')+(item.points?' has-points':'')+(item.points&&item.title.length>9?' is-stacked':'');
+      const place=item.record?item.devoted?'':rankTone(item.sub):item.points?rankTone((phoneRecord.data||{}).rank):'';
+      entry.className='ajEntry'+(item.tone?' is-'+item.tone:'')+(place?' has-rank '+place.replace('is-','rank-'):'')+(item.points?' has-points':'')+(item.points&&item.title.length>9?' is-stacked':'');
       entry.dataset.key=item.key;
       const marks=item.record&&!item.devoted?(item.record.subjects||[]).map(subject=>acfParseMark(subject.kanjiMark)).filter(mark=>mark.kanji):[];
       const size=marks.reduce((sum,mark)=>sum+mark.kanji.length,0);
@@ -7573,19 +7657,15 @@ function startGpRankingRefresh(){
       }).join('')+'</ul>'));
 
       const actions=acfElement('ajActions',(record.achievements||[]).length?'<button type="button" data-go="honours" data-key="'+escapeHtml(item.key)+'">See Achievements</button>':'');
-      const detail=document.createElement('button');
-      detail.type='button';
-      detail.className='ajDetail';
       const soa=PhoneSoa.button(item);
       if(soa){
         actions.classList.add('has-soa');
         actions.prepend(soa);
       }
-      detail.textContent=soa?'View Detail':'View '+item.title+' Detail';
-      detail.setAttribute('aria-label','View '+item.title+' Detail');
-      detail.addEventListener('click',()=>requestPdf('semester',record.sheetName,detail));
-      actions.appendChild(detail);
-      body.appendChild(actions);
+      if(actions.childElementCount)body.appendChild(actions);
+      const note=acfElement('ajHint',escapeHtml('Untuk melihat rapor, cek Academic Records.'));
+      note.lang='id';
+      body.appendChild(note);
     }
 
     function phoneDevotedBody(body,record){
@@ -7594,7 +7674,10 @@ function startGpRankingRefresh(){
         '<dl><div><dt>Subject</dt><dd>'+escapeHtml(record.devotedStudentSubject||'-')+'</dd></div><div><dt>Score</dt><dd>'+escapeHtml(record.devotedStudentScore||'-')+'</dd></div></dl>'));
       file.classList.add('ajKoron');
       if(open)open.textContent='View Kōron';
-      body.appendChild(file);
+      /* title, score and button share one card, with the cover behind them */
+      const card=body.querySelector('.ajDevoted'),cover=koronCover(record);
+      card.appendChild(file);
+      if(cover){card.classList.add('has-cover');card.prepend(cover)}
     }
 
     /* ---------- pages opened from a semester: same header, smaller ---------- */
@@ -7680,6 +7763,10 @@ function startGpRankingRefresh(){
       if(!japanese.test(head[0]))return{name:match?match[1]:raw,lines,source};
       return{name:head[0],kanji:true,lines:head.slice(1).concat(lines).filter(Boolean),source};
     }
+    /* the emblem that belongs to the subject; events and the rest have the castle */
+    const HONOUR_ART=[[/HISTORY/,'history'],[/ELEMENT/,'elements'],[/INCANTATION/,'incantation'],[/CELESTIAL|NAVIGATING/,'celestial'],[/ALCHEM/,'alchemy'],[/WARRIOR|SURVIVAL/,'warrior'],
+      [/YOKAI/,'yokai'],[/MAGITECH/,'magitech'],[/SORCERY/,'sorcery'],[/DARK\s*ENERGY/,'energy'],[/EIKEN/,'health']];
+    const honourArt=value=>{const name=String(value||'').normalize('NFKC').toUpperCase(),found=HONOUR_ART.find(([pattern])=>pattern.test(name));return found?found[1]:'castle'};
     function openPhoneHonours(key){
       const groups=phoneSemesters().filter(item=>item.record&&!item.devoted&&(item.record.achievements||[]).length);
       let current=groups.find(item=>item.key===key)||groups[0];
@@ -7691,8 +7778,8 @@ function startGpRankingRefresh(){
           const chips=body.querySelector('.apChips');
           const draw=()=>{
             if(chips)chips.innerHTML=groups.map(item=>'<button type="button" aria-pressed="'+(item===current)+'" class="'+(item===current?'is-on':'')+'" data-key="'+escapeHtml(item.key)+'">'+escapeHtml(item.title)+'</button>').join('');
-            body.querySelector('.asHonours').innerHTML=current.record.achievements.map(phoneHonour).map(honour=>
-              '<article><div><h2'+(honour.kanji?' lang="ja"'+(honour.name.length>9?' class="is-longer"':honour.name.length>7?' class="is-long"':''):' class="is-latin"')+'>'+escapeHtml(honour.name)+'</h2>'+
+            body.querySelector('.asHonours').innerHTML=current.record.achievements.map(item=>Object.assign(phoneHonour(item),{art:honourArt(item&&item.achievement)})).map(honour=>
+              '<article data-art="'+honour.art+'"><div><h2'+(honour.kanji?' lang="ja"'+(honour.name.length>9?' class="is-longer"':honour.name.length>7?' class="is-long"':''):' class="is-latin"')+'>'+escapeHtml(honour.name)+'</h2>'+
               honour.lines.map((line,index)=>'<p'+(index||!honour.kanji?'':' class="is-reading"')+'>'+escapeHtml(line)+'</p>').join('')+
               (honour.source?'<em>'+escapeHtml(honour.source)+'</em>':'')+'</div></article>').join('');
           };
@@ -7816,7 +7903,7 @@ function startGpRankingRefresh(){
       box.innerHTML='';
       text('academicCount',recordedCount+' RECORDED');
       $('transcriptButton').disabled=recordedCount<1;
-      $('transcriptButton').textContent='VIEW ACADEMIC TRANSCRIPT';
+      $('transcriptButton').textContent='VIEW ACADEMIC RECORDS';
 
       if(!records.length){
         box.innerHTML=
@@ -7840,6 +7927,8 @@ function startGpRankingRefresh(){
         card.setAttribute('aria-label',String(record.semesterTitle||'Academic record'));
         card.appendChild(devoted?acfDevotedRail(record):acfRail(record));
         card.appendChild(devoted?acfDevotedMain(record):acfMain(record));
+        const cover=devoted?koronCover(record):null;
+        if(cover){card.classList.add('has-cover');card.prepend(cover)}
         box.appendChild(card);
       });
     }
@@ -7868,12 +7957,6 @@ function startGpRankingRefresh(){
         '<span>Ranking Result</span><strong class="acfRank '+rankClass(record.rankingResult)+'">'+escapeHtml(record.rankingResult||'-')+'</strong>'));
       rail.appendChild(facts);
 
-      const button=document.createElement('button');
-      button.type='button';
-      button.className='reportButton acfButton';
-      button.textContent='VIEW DETAIL';
-      button.onclick=()=>requestPdf('semester',record.sheetName,button);
-      rail.appendChild(button);
       return rail;
     }
 
@@ -8009,6 +8092,19 @@ function startGpRankingRefresh(){
       return rail;
     }
 
+    /* the student's own Kōron cover, dimmed, behind the Devoted Student block */
+    function koronCover(record){
+      const urls=mediaImageUrls(record&&record.devotedStudentCover);
+      if(!urls.length)return null;
+      const art=acfElement('koronArt'),image=new Image();
+      art.setAttribute('aria-hidden','true');
+      image.alt='';image.referrerPolicy='no-referrer';image.decoding='async';
+      image.addEventListener('load',()=>art.classList.add('is-ready'));
+      art.appendChild(image);
+      loadImageFallback(image,PhoneApp.sized(urls,1200),()=>art.remove());
+      return art;
+    }
+
     function acfDevotedMain(record){
       return acfElement('acfMain acfDevotedMain',
         '<div class="acfThesis">'+
@@ -8061,49 +8157,36 @@ function startGpRankingRefresh(){
     function gradeClass(value){const v=String(value||'').toUpperCase();return v.includes('PROMOTED')?'promoted':v.includes('RETAINED')?'retained':''}
     function rankClass(value){return rankTone(value)}
 
-function downloadTranscript(button){return requestPdf('transcript','',button)}
-
-async function requestPdf(mode,sheetName,button){
+/* opens the academic records of the student as a book */
+async function downloadTranscript(button){
   if(pdfBusy||!currentStudentId)return;
-
-  const normalizedMode=String(mode||'').toLowerCase();
-  const isTranscript=normalizedMode==='transcript';
   pdfBusy=true;
-  const old=button&&button.textContent?button.textContent:'';
+  const old=button&&button.textContent||'';
   if(button){
     button.disabled=true;
     button.textContent='PREPARING REVIEW...';
   }
-  showPdf(isTranscript?'Preparing academic transcript...':'Loading academic record...');
+  showPdf('Preparing the academic records...');
 
   try{
-    if(isTranscript&&!currentAcademicReady&&academicLoadPromise){
+    if(!currentAcademicReady&&academicLoadPromise){
       showPdf('Waiting for academic records to finish synchronizing...');
       await academicLoadPromise;
     }
 
     /*
-     * Re-check global publication immediately before VIEW DETAIL / Transcript.
+     * Re-check global publication immediately before the book is made.
      * An Admin unpublish made on another device therefore cannot be bypassed
      * by a stale page that was already open.
      */
     await AcademicPublicationControl.reload();
-    const rawPayload=await GakuseiDataService.getAcademicPdfPayload(
-      currentStudentId,
-      sheetName,
-      normalizedMode
-    );
-    const payload=AcademicPublicationControl.filterPdfPayload(rawPayload);
+    const payload=AcademicPublicationControl.filterPdfPayload(await GakuseiDataService.getAcademicPdfPayload(currentStudentId,'','transcript'));
     if(!Array.isArray(payload.records)||!payload.records.length){
-      throw new Error('This Academic Record is not published yet.');
+      throw new Error('These academic records are not published yet.');
     }
 
     await buildAcademicPdf(payload);
-    setStatus(
-      isTranscript
-        ? 'Academic transcript is ready in the review window.'
-        : 'Student academic record is ready in the review window.'
-    );
+    setStatus('The academic records are ready in the review window.');
   }catch(error){
     console.error(error);
     setStatus('Document error: '+(error.message||error));
@@ -8112,7 +8195,7 @@ async function requestPdf(mode,sheetName,button){
     hidePdf();
     if(button){
       button.disabled=false;
-      button.textContent=old||'VIEW ACADEMIC TRANSCRIPT';
+      button.textContent=old||'VIEW ACADEMIC RECORDS';
     }
   }
 }
@@ -9432,6 +9515,8 @@ async function requestPdf(mode,sheetName,button){
       try{
         /* page breaks are measured, so the fonts must be there first */
         await loadDecreeFonts(JSON.stringify((promotionData.rows||[]).map(row=>[row.namaLatin,row.namaKanji,row.asrama,row.remarks,row.gradeStatus,row.rankingResult]))+' 年生 ō 0123456789 Nensei Promotion Recap');
+        await withTimeout(SiteText.load(false).catch(()=>false),4000,false);
+        promotionData.officials=SchoolOfficials.semester(promotionData.semesterNumber||BookPages.numberOf(promotionData.semesterTitle));
         const pages=createPromotionPages(promotionData);
         await openDocumentReview({
           title:'NENSEI PROMOTION RECAP',
@@ -9464,20 +9549,13 @@ async function requestPdf(mode,sheetName,button){
       const availableRecords=(copy.records||[]).filter(record=>record.sourceAvailable!==false);
       if(!availableRecords.length)throw new Error('No recorded semester is available for this document.');
 
-      /* page breaks are measured, so the fonts must be there first */
-      await loadDecreeFonts(JSON.stringify([copy.student,copy.records,copy.contributions,copy.unrecordedAchievements])+' 年生 魔法所 ō 0123456789 Academic Transcript');
-      const pages=copy.mode==='transcript'
-        ? createTranscriptPages(copy)
-        : availableRecords.reduce((all,record)=>all.concat(createLetterPages(copy,record)),[]);
-
-      const isTranscript=copy.mode==='transcript';
+      RecordLink.findShort();
+      const book=await makeAcademicBook(copy);
       await openDocumentReview({
-        title:isTranscript?'ACADEMIC TRANSCRIPT':'STUDENT ACADEMIC RECORD',
-        subtitle:isTranscript
-          ? 'Transcript summary across all recorded semesters'
-          : (availableRecords[0].semesterTitle||'Academic semester record'),
-        fileName:copy.fileName||'MAHOUTOKORO_ACADEMIC_RECORD.pdf',
-        pages,
+        title:'ACADEMIC RECORDS',
+        subtitle:decreeKnown(copy.student&&copy.student.namaLatin)||'',
+        fileName:copy.fileName||'MAHOUTOKORO_ACADEMIC_RECORDS.pdf',
+        book,
         documentData:{kind:'academic',payload:copy}
       });
 
@@ -9561,13 +9639,6 @@ async function decreeFontCss(page){
     
 
 
-/* =====================================================================
-   V185 — ACADEMIC TRANSCRIPT AS A LETTER FROM THE SCHOOL
-   Subjects appear once with a column per year. Achievements and
-   contributions flow over as many pages as they need, so nothing is ever
-   cut off. The letter itself is shared with the Student Academic Record.
-   Filtering, scores and graduation rules (buildTranscriptModel) are unchanged.
-   ===================================================================== */
 function transcriptElement(tag,className,html,parent){
   const element=document.createElement(tag);
   if(className)element.className=className;
@@ -9575,12 +9646,6 @@ function transcriptElement(tag,className,html,parent){
   if(parent)parent.appendChild(element);
   return element;
 }
-const transcriptYear=value=>{
-  const year=gakuseiYear(decreeKnown(value));
-  return/^[1-9]年生$/.test(year)?year.charAt(0)+'<span lang="ja">年生</span>':escapeHtml(year||'–');
-};
-const transcriptTerm=value=>escapeHtml((decreeKnown(value).match(/\d+\s*A\.\s*R\.?/i)||[decreeKnown(value)||'–'])[0]);
-
 /* one row per subject, one column per year */
 function transcriptSubjectRows(rows){
   const subjects=new Map(),last=Math.max(6,...rows.map(row=>Number(row.nensei)||0));
@@ -9593,136 +9658,13 @@ function transcriptSubjectRows(rows){
   return{last,list:Array.from(subjects.values())};
 }
 
-function transcriptSections(model,graduated){
-  const {last,list}=transcriptSubjectRows(model.subjectRows);
-  const years=Array.from({length:last},(_,index)=>index+1);
-  const table=(className,head)=>()=>{
-    const block=transcriptElement('table',className,head||'');
-    return{block,rows:transcriptElement('tbody','','',block)};
-  };
-  const LIST='<colgroup><col><col><col><col><col></colgroup>';
-  const sections=[{
-    title:'',one:'subject',few:'subjects',
-    open:table('tsMarks'+(last>6?' is-seven':'')+(list.length>8?' is-many':''),'<thead><tr><th>Subject</th>'+years.map(year=>'<th>'+transcriptYear(year+' NENSEI')+'</th>').join('')+'</tr></thead>'),
-    rows:list.map(subject=>'<td>'+escapeHtml(subject.name)+'</td>'+subject.marks.map(marks=>'<td'+(marks.length>1?' class="is-pair"':'')+'>'+(marks.length?marks.map(escapeHtml).join('<br>'):'<i>–</i>')+'</td>').join(''))
-  },{
-    title:'Achievements',one:'achievement',few:'achievements',none:'No achievement is recorded.',open:table('tsList',LIST),
-    rows:model.achievementRows.map(item=>{
-      const title=decreeTitle(item.title),[reading,...meaning]=title.reading.split(/,\s+(?=.)/);
-      return(title.kanji
-        ?'<td><b lang="ja" class="'+(title.kanji.length>9?'is-longest':title.kanji.length>6?'is-long':'')+'">'+escapeHtml(title.kanji)+'</b></td><td>'+escapeHtml(reading)+(meaning.length?'<em>'+escapeHtml(meaning.join(', '))+'</em>':'')+'</td>'
-        :'<td colspan="2">'+escapeHtml(title.reading)+'</td>')+
-        '<td>'+escapeHtml(formatAchievementTitleCase(item.achievement||'-'))+'</td><td>'+transcriptYear(item.nensei)+'</td><td>'+transcriptTerm(item.semester)+'</td>';
-    })
-  }];
-  if(graduated)sections.push({
-    title:'Contributions',one:'contribution',few:'contributions',none:'No contribution is recorded.',open:table('tsList',LIST),
-    rows:model.contributionRows.map(item=>'<td colspan="2">'+decreeValue(item.officeEvent)+'</td><td>'+decreeValue(item.contribution)+'</td><td>'+transcriptYear(item.nensei)+'</td><td>'+transcriptTerm(item.semester)+'</td>')
-  });
-  return sections;
-}
-
-function transcriptSheet(payload,model,first){
-  const student=payload.student||{},graduated=Boolean(student.isGraduated);
-  const id=decreeValue(student.nomorId),house=escapeHtml(letterHouse(student));
-  const dates=graduated?[['Enrolled',student.enrollmentDate],['Graduated',student.graduationDate]].filter(([,value])=>decreeKnown(value)).map(([label,value])=>[label,decreeValue(value)]):[];
-  const sheet=letterSheet(payload,{
-    title:'Academic Transcript',first,className:'transcriptLetter',
-    facts:[['Gakusei ID',id],['House',house||'–'],...dates],
-    brief:[id,house].filter(Boolean).join(', ')
-  });
-  if(first){
-    const mark=(label,value,main)=>'<div'+(main?' class="is-main"':'')+'><strong><span>'+escapeHtml(formatTranscriptMark(value)||'–')+'</span></strong><em>'+label+'</em></div>';
-    transcriptElement('div','tsScores'+(graduated?'':' is-single'),graduated
-      ?mark('Study result',model.studyResult)+mark('Final score',model.finalScore,true)+mark('Devoted Student',model.devotedStudentMark)
-      :mark('Study result',model.studyResult,true),sheet.flow);
-    if(graduated&&decreeKnown(model.devotedStudentTitle))
-      transcriptElement('div','tsThesis','<em>Devoted Student title</em><strong>'+escapeHtml(model.devotedStudentTitle)+'</strong>',sheet.flow);
-  }
-  sheet.flow=transcriptElement('div','tsFlow','',sheet.flow);
-  sheet.more=transcriptElement('p','tsMore','',sheet.flow.parentElement);
-  return sheet;
-}
-
-/* Fill page after page. A heading never stays behind with a single row. */
-function composeTranscript(payload,model,host,closeness){
-  const graduated=Boolean(payload.student&&payload.student.isGraduated),sections=transcriptSections(model,graduated),sheets=[];
-  const turn=()=>{
-    const sheet=transcriptSheet(payload,model,!sheets.length);
-    if(closeness)sheet.page.classList.add('is-close',closeness>1?'is-closest':'is-closer');
-    host.appendChild(sheet.page);
-    fitLetterName(sheet.latin);
-    sheets.push(sheet);
-    return sheet;
-  };
-  let sheet=turn();
-  sections.forEach((section,part)=>{
-    if(!section.rows.length){
-      if(!section.none)return;
-      const note=transcriptElement('div','tsNone','<h2>'+section.title+'</h2><p>'+section.none+'</p>',sheet.flow);
-      if(sheet.full()){note.remove();sheet=turn();sheet.flow.appendChild(note)}
-      return;
-    }
-    let index=0;
-    while(index<section.rows.length){
-      const block=transcriptElement('section','',section.title?'<h2>'+section.title+(index?', continued':'')+'</h2>':'',sheet.flow);
-      const table=section.open();
-      block.appendChild(table.block);
-      block.dataset.part=String(part);
-      const start=index,fresh=sheet.flow.children.length===1;
-      while(index<section.rows.length){
-        const row=transcriptElement('tr','',section.rows[index],table.rows);
-        if(sheet.full()&&!(fresh&&index===start)){row.remove();break}
-        index++;
-      }
-      if(index===section.rows.length)break;
-      if(!fresh&&index-start<2){block.remove();index=start}
-      sheet=turn();
-    }
-  });
-  sheets.forEach((item,number)=>{
-    item.number(number+1,sheets.length);
-    if(number===sheets.length-1)return;
-    const coming=sections.map((section,part)=>{
-      const rest=sheets.slice(number+1).reduce((sum,later)=>sum+later.flow.querySelectorAll('[data-part="'+part+'"] tbody tr').length,0);
-      return rest?rest+(rest<section.rows.length?' more ':' ')+(rest===1?section.one:section.few):'';
-    }).filter(Boolean);
-    if(coming.length)item.more.textContent=decreeList(coming,'and')+(number+2===sheets.length?' on page '+sheets.length:' on the following pages');
-  });
-  return sheets.map(item=>item.page);
-}
-
-function createTranscriptPages(payload){
-  const model=buildTranscriptModel(payload.records||[],payload.contributions||[],payload.unrecordedAchievements||[]);
-  const host=transcriptElement('div','','',document.body);
-  host.setAttribute('aria-hidden','true');
-  host.style.cssText='position:fixed;left:-20000px;top:0;width:816px;visibility:hidden;pointer-events:none;z-index:-2147483647';
-  try{
-    let pages=composeTranscript(payload,model,host,0);
-    /* closer rows only when they save a page of a short transcript, and no
-       closer than needed; long ones simply take more pages */
-    if(pages.length===2||pages.length===3){
-      const closest=composeTranscript(payload,model,host,2);
-      if(closest.length<pages.length){
-        const closer=composeTranscript(payload,model,host,1);
-        pages=closer.length===closest.length?closer:closest;
-      }
-    }
-    pages.forEach(page=>page.remove());
-    return pages;
-  }finally{
-    host.remove();
-  }
-}
-
 /* =====================================================================
    V185 — SCHOOL DOCUMENTS AS LETTERS
    An ivory letter in a black envelope lined with maroon: gilt edges, an
    embossed frame, blind waves, the school seal pressed into the paper, a
    portrait stamp and gold wax. The paper is drawn here once per visit, so it
-   adds no downloads. Used by the Student Academic Record, the Academic
-   Transcript and the Nensei Promotion Recap; long ones continue on further
-   pages and nothing is left out.
+   adds no downloads. Used by the Nensei Promotion Recap; long ones continue
+   on further pages and nothing is left out.
    ===================================================================== */
 const LETTER_ART={
   seal:'data:image/webp;base64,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',
@@ -10029,9 +9971,10 @@ function letterSheet(payload,{title,first,className,facts,brief,kind,crests,intr
     appendDocumentImage(transcriptElement('div','lrHanko','',block),stamps,'stamp lrHankoImage',role+' hanko','');
     transcriptElement('p','','<em>'+role+'</em><strong>'+who+'</strong>',block);
   };
-  sign('Headmaster','Ryoumen Shō',urls(assets.headmasterStampUrls,assets.headmasterStamp));
+  const officials=payload.officials||SchoolOfficials.semester(0);
+  sign(escapeHtml(officials.headmaster.title),escapeHtml(officials.headmaster.name),officials.headmaster.stamps);
   const issued=transcriptElement('div','lrIssued','<em>Issued</em><em>Page</em>',signs);
-  sign('Report administration','Student Affairs Office',urls(assets.studentAffairsStampUrls,assets.studentAffairsStamp));
+  sign('Report administration',escapeHtml(officials.affairs.name),officials.affairs.stamps);
   transcriptElement('div','lrWax','<img src="'+LETTER_ART.wax+'" alt="Mahoutokoro wax seal" data-keep-source="true">',page);
   return{page,body,flow,signs,latin:body.querySelector('.lrLatin'),
     number:(page,pages)=>{issued.innerHTML='<em>Issued '+escapeHtml(payload.generatedDateLatin||'')+'</em><em>Page '+page+' of '+pages+'</em>'},
@@ -10045,131 +9988,1620 @@ function fitLetterName(box){
   if(text.offsetWidth>box.clientWidth)box.classList.add('is-wrapped');
 }
 
-function letterResults(record){
-  const stats=[
-    ['Average score',decreeKnown(record.averageNumberMark)],
-    ['Grade status',decreeSentence(record.gradeStatus)],
-    ['Ranking result',decreeSentence(record.rankingResult)],
-    ['Total GP',decreeKnown(record.totalGp).replace(/\s*GP$/i,'')],
-    ['Total FHP',decreeKnown(record.totalFhp).replace(/\s*FHP$/i,'')]
-  ].map(([label,value])=>'<div><strong class="'+(value.length>13?'is-longest':value.length>9?'is-long':'')+'">'+escapeHtml(value||'–').replace(/年生/g,'<span lang="ja">年生</span>')+'</strong><em>'+label+'</em></div>').join('');
-  const subjects='<table><thead><tr><th>Subject</th><th>Class 60%</th><th>Raw exam</th><th>Exam 40%</th><th>Score</th><th>Grade</th></tr></thead><tbody>'+
-    (record.subjects||[]).map(subject=>{
-      const mark=acfParseMark(subject.kanjiMark);
-      return'<tr><td>'+decreeValue(subject.name)+'</td><td>'+decreeValue(subject.nak)+'</td><td>'+decreeValue(subject.rawExam)+'</td><td>'+decreeValue(subject.shiken)+'</td>'+
-        '<td class="lrScore">'+decreeValue(subject.numberMark)+'</td>'+
-        '<td class="lrGrade"><div>'+(mark.kanji?(mark.letter?'<i>'+escapeHtml(mark.letter)+'</i>':'')+'<span lang="ja"'+(mark.kanji.length>1?' class="is-pair"':'')+'>'+escapeHtml(mark.kanji)+'</span>':'<i>'+decreeValue(mark.raw)+'</i>')+'</div></td></tr>';
-    }).join('')+'</tbody></table>';
-  return'<div class="lrStats">'+stats+'</div><div class="lrSubjects">'+subjects+'</div>';
-}
-
-function letterActivities(participation){
-  const wording={PARTICIPATED:'Participated',NOT_PARTICIPATED:'Not participated',NOT_ELIGIBLE:'Not eligible'};
-  return'<h2>Activities</h2>'+[['Quidditch','quidditch'],['Combat','combat'],['Quest','quest'],['Shiken','shiken']].map(([label,key])=>{
-    const code=participation&&participation[key]&&participation[key].code;
-    return'<div'+(code==='PARTICIPATED'?' class="is-in"':'')+'><span>'+label+'</span><em>'+(wording[code]||'–')+'</em></div>';
-  }).join('');
-}
-
-function letterTitle(item){
-  const title=decreeTitle(item.title),row=transcriptElement('div','lrAward'+(title.kanji?'':' is-plain'));
-  const subject='<em>'+escapeHtml(formatAchievementTitleCase(item.achievement||'-'))+'</em>';
-  row.innerHTML=title.kanji
-    ?'<div><b lang="ja" class="'+(title.kanji.length>9?'is-longest':title.kanji.length>7?'is-long':'')+'">'+escapeHtml(title.kanji)+'</b>'+subject+'</div><p>'+escapeHtml(title.reading)+'</p>'
-    :'<div><p>'+escapeHtml(title.reading)+'</p>'+subject+'</div>';
-  return row;
-}
-
-/* Lay the letter out at one closeness. With `split`, titles that do not fit
-   continue on further pages; remarks and signatures always close the letter. */
-function composeLetter(payload,record,host,level,split){
-  const titles=(Array.isArray(record.achievements)?record.achievements:[]).filter(item=>decreeKnown(item&&item.title)||decreeKnown(item&&item.achievement));
-  const remarks=decreeKnown(record.remarks),sheets=[],student=payload.student||{};
-  const term=decreeKnown((String(record.semesterTitle||'').match(/\d+\s*A\.\s*R\.?/i)||[record.semesterTitle||record.sheetName])[0]);
-  const year=gakuseiYear(decreeKnown(record.nenseiLabel)),yearHtml=/^[1-9]年生$/.test(year)?year.charAt(0)+'<span lang="ja">年生</span>':'';
-  const id=decreeValue(student.nomorId),house=escapeHtml(letterHouse(student));
-  const turn=()=>{
-    const sheet=letterSheet(payload,{
-      title:'Student Academic Record',first:!sheets.length,
-      facts:[['Gakusei ID',id],['House',house||'–'],['Year',yearHtml||'–'],['Semester',escapeHtml(term||'–')]],
-      brief:[id,house,yearHtml,escapeHtml(term||'')].filter(Boolean).join(', ')
-    });
-    sheet.page.dataset.fit=String(level);
-    host.appendChild(sheet.page);
-    fitLetterName(sheet.latin);
-    if(!sheets.length)sheet.flow.innerHTML=letterResults(record);
-    const deeds=transcriptElement('div','lrDeeds',sheets.length?'':'<div class="lrActivities">'+letterActivities(record.participation)+'</div>',sheet.flow);
-    sheet.list=transcriptElement('div','lrTitles','<h2>Titles awarded'+(sheets.length?', continued':'')+'</h2>',deeds);
-    sheet.count=0;
-    sheets.push(sheet);
-    return sheet;
+/* =====================================================================
+   V213 — ACADEMIC RECORDS, A BOOK THAT GROWS WITH EVERY SEMESTER
+   One book for the whole time at school: the profile first, then one page per
+   semester with the achievements of that semester. At the back the Devoted
+   Student page (empty while the student is still studying) and the summary:
+   every score, the final score, every achievement and every contribution.
+   A retained semester leaves the book once that year was promoted; what was
+   earned in it stays in the summary.
+   Everything is drawn on canvas: leather covers, cotton paper, gold, the
+   pages themselves and the leaf that turns. What is seen on screen is what
+   is downloaded, one opened book per landscape sheet. Scores, rules and
+   filtering come from buildTranscriptModel and are unchanged.
+   BookArt    materials and ornaments (drawn here, no downloads)
+   BookPages  the content, laid out page by page; nothing is ever cut off
+   BookView   the book on screen: turning, dragging, zoom and sound
+   ===================================================================== */
+const BookArt=(()=>{
+  const FOIL=[[0,'#8f6a37'],[.13,'#c79f63'],[.25,'#f2e0b4'],[.35,'#c99f61'],[.49,'#9f7843'],[.62,'#e1bf88'],[.72,'#f8ead0'],[.83,'#c69c5e'],[1,'#8f6a37']];
+  const canvas=(w,h)=>Object.assign(document.createElement('canvas'),{width:Math.max(1,Math.round(w)),height:Math.max(1,Math.round(h))});
+  const soft=(a,b,v)=>{const t=Math.max(0,Math.min(1,(v-a)/(b-a)));return t*t*(3-2*t)};
+  /* the same seed every time: a book always looks the same */
+  const dice=seed=>()=>{
+    seed=seed+0x6D2B79F5|0;
+    let t=Math.imul(seed^seed>>>15,1|seed);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return((t^t>>>14)>>>0)/4294967296;
   };
-  const place=(sheet,index)=>{const row=letterTitle(titles[index]);sheet.list.appendChild(row);sheet.count++;return row};
-  const close=sheet=>remarks?transcriptElement('div','lrRemarks','<em>Remarks</em><p>'+escapeHtml(remarks)+(/[.!?]$/.test(remarks)||remarks.length<60?'':'.')+'</p>',sheet.flow):null;
-
-  let sheet=turn();
-  if(!titles.length)transcriptElement('p','lrNone','No title is recorded for this semester.',sheet.list);
-  if(!split){
-    titles.forEach((_,index)=>place(sheet,index));
-    close(sheet);
-  }else{
-    /* room for the "more titles" line is kept while filling */
-    const note=()=>transcriptElement('p','lrMore','0 more titles on page 2',sheet.list);
-    let index=0,more=note();
-    while(index<titles.length){
-      const row=place(sheet,index);sheet.list.appendChild(more);
-      if(sheet.full()&&(sheet.count>1||sheets.length===1)){
-        row.remove();sheet.count--;
-        sheet=turn();more=note();
-        continue;
+  /* Gaussian blur; edges wrap so that a tile repeats without a seam */
+  function blur(source,w,h,sigma){
+    const reach=Math.ceil(sigma*2.6),kernel=[];let total=0;
+    for(let i=-reach;i<=reach;i++){const v=Math.exp(-i*i/(2*sigma*sigma));kernel.push(v);total+=v}
+    const pass=(from,across)=>{
+      const to=new Float32Array(w*h);
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        let sum=0;
+        for(let i=-reach;i<=reach;i++)sum+=kernel[i+reach]*(across?from[y*w+((x+i)%w+w)%w]:from[((y+i)%h+h)%h*w+x]);
+        to[y*w+x]=sum/total;
       }
-      index++;
+      return to;
+    };
+    return pass(pass(source,true),false);
+  }
+  /* a height map lit from the upper left, as a see-through layer of light and shade */
+  function relief(height,w,h,strength){
+    const tile=canvas(w,h),x=tile.getContext('2d'),image=x.createImageData(w,h),pixels=image.data;
+    for(let py=0;py<h;py++)for(let px=0;px<w;px++){
+      const gx=height[py*w+(px+1)%w]-height[py*w+(px+w-1)%w],gy=height[(py+1)%h*w+px]-height[(py+h-1)%h*w+px],lit=-(gx*.62+gy*.78)*strength,i=(py*w+px)*4;
+      if(lit>0)pixels[i]=pixels[i+1]=pixels[i+2]=255;
+      pixels[i+3]=Math.min(255,Math.abs(lit)*255);
     }
-    more.remove();
-    let end=close(sheet);
-    if(sheet.full()&&sheet.count>1){
-      if(end)end.remove();
-      const rows=Array.from(sheet.list.querySelectorAll('.lrAward')).slice(sheet.count>3?-2:-1);
-      sheet.count-=rows.length;sheet=turn();
-      rows.forEach(row=>{sheet.list.appendChild(row);sheet.count++});
-      close(sheet);
+    x.putImageData(image,0,0);
+    return tile;
+  }
+  const once=make=>{let made=null;return()=>made||(made=make())};
+  const cotton=once(()=>{
+    const size=384,height=new Float32Array(size*size);
+    [[1.1,.5,3],[3,.9,4],[8.5,1.5,5]].forEach(([sigma,weight,seed])=>{
+      const r=dice(seed),raw=new Float32Array(size*size);
+      for(let i=0;i<raw.length;i++)raw[i]=r()+r()+r()+r()-2;
+      const smooth=blur(raw,size,size,sigma);
+      let power=0;for(let i=0;i<smooth.length;i++)power+=smooth[i]*smooth[i];
+      const gain=weight/Math.sqrt(power/smooth.length);
+      for(let i=0;i<smooth.length;i++)height[i]+=smooth[i]*gain;
+    });
+    return relief(height,size,size,.021);
+  });
+  /* goat leather: small rounded pebbles with fine creases between them */
+  const grain=once(()=>{
+    const size=512,n=30,cell=size/n,r=dice(21),points=[],height=new Float32Array(size*size);
+    for(let i=0;i<n*n;i++)points.push([(i%n+.12+r()*.76)*cell,(Math.floor(i/n)+.12+r()*.76)*cell]);
+    const lift=points.map(()=>.72+r()*.28);
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+      const cx=Math.floor(x/cell),cy=Math.floor(y/cell);let near=1e9,next=1e9,top=1;
+      for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+        const gx=(cx+i+n)%n,gy=(cy+j+n)%n,p=points[gy*n+gx];
+        let dx=Math.abs(x-p[0]),dy=Math.abs(y-p[1]);
+        if(dx>size/2)dx=size-dx;if(dy>size/2)dy=size-dy;
+        const d=dx*dx+dy*dy*1.25;
+        if(d<near){next=near;near=d;top=lift[gy*n+gx]}else if(d<next)next=d;
+      }
+      height[y*size+x]=soft(0,.42,(Math.sqrt(next)-Math.sqrt(near))/cell)*top;
     }
-    let shown=0;
-    sheets.forEach((item,number)=>{
-      shown+=item.count;
-      const line=item.list.querySelector('.lrMore')||transcriptElement('p','lrMore','',item.list),rest=titles.length-shown;
-      if(rest<1){line.remove();return}
-      line.textContent=rest+(item.count?' more':'')+(rest===1?' title':' titles')+(number+2===sheets.length?' on page '+sheets.length:' on the following pages');
-      item.list.appendChild(line);
+    const fine=new Float32Array(size*size);for(let i=0;i<fine.length;i++)fine[i]=r()-.5;
+    const smooth=blur(height,size,size,1.5),dust=blur(fine,size,size,1);
+    for(let i=0;i<smooth.length;i++)smooth[i]+=dust[i]*.42;
+    return relief(smooth,size,size,.62);
+  });
+  /* seigaiha: rows of overlapping wave scales, one repeat */
+  const waves=once(()=>{
+    const R=88,rings=4,w=2*R,h=R,height=new Float32Array(w*h);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let j=5;j>=-1;j--){
+      const cy=j*R/2,off=j%2?R:0,dx=((x-off+R)%w+w)%w-R,d=Math.hypot(dx,y-cy);
+      if(d<R&&y<=cy){const t=d/R;height[y*w+x]=(.5+.5*Math.cos(t*rings*2*Math.PI))*soft(0,.06,1-t);break}
+    }
+    return relief(blur(height,w,h,1.4),w,h,1.15);
+  });
+  let emblemTile=null;
+  /* the school badge inside a rosette of fine engraved lines, like on a certificate; pressed without colour */
+  function loadEmblem(){
+    if(!emblemTile)emblemTile=new Promise(resolve=>{
+      const image=new Image();
+      image.onerror=()=>resolve(null);
+      image.onload=()=>{
+        const n=840,c=canvas(n,n),x=c.getContext('2d',{willReadFrequently:true}),mid=n/2,ring=(r,w)=>{x.beginPath();x.arc(mid,mid,r,0,7);x.lineWidth=w;x.stroke()};
+        x.fillStyle='#000';x.fillRect(0,0,n,n);x.strokeStyle='#fff';
+        /* two bands of waves woven into each other */
+        [[345,42,20,6],[262,20,30,4]].forEach(([r,swing,waves,lines])=>{for(let k=0;k<lines;k++){
+          x.beginPath();
+          for(let i=0;i<=900;i++){const a=i*Math.PI/450,d=r+swing*Math.sin(waves*a+k*2*Math.PI/lines);x.lineTo(mid+d*Math.cos(a),mid+d*Math.sin(a))}
+          x.lineWidth=3.2;x.globalAlpha=.8;x.stroke();
+        }});
+        x.globalAlpha=1;ring(410,8);ring(396,3);ring(293,4);ring(230,7);
+        const data=x.getImageData(0,0,n,n).data,height=new Float32Array(n*n);
+        for(let i=0;i<n*n;i++)height[i]=data[i*4]/255*.7;
+        /* the badge fills the middle, without the empty rim of its picture; light parts stand higher */
+        const trial=canvas(250,250),t=trial.getContext('2d',{willReadFrequently:true}),iw=image.naturalWidth,ih=image.naturalHeight;
+        t.drawImage(image,0,0,250,250);
+        const seen=t.getImageData(0,0,250,250).data;let x0=250,y0=250,x1=0,y1=0;
+        for(let i=0;i<62500;i++)if(seen[i*4+3]>60){const px=i%250,py=Math.floor(i/250);x0=Math.min(x0,px);x1=Math.max(x1,px+1);y0=Math.min(y0,py);y1=Math.max(y1,py+1)}
+        const size=360,badge=canvas(size,size),q=badge.getContext('2d',{willReadFrequently:true}),bw=(x1-x0)/250*iw,bh=(y1-y0)/250*ih,k=Math.min(size/bw,size/bh)*.88;
+        q.imageSmoothingQuality='high';q.drawImage(image,x0/250*iw,y0/250*ih,bw,bh,(size-bw*k)/2,(size-bh*k)/2,bw*k,bh*k);
+        const dots=q.getImageData(0,0,size,size).data,from=Math.round((n-size)/2);
+        for(let y=0;y<size;y++)for(let px=0;px<size;px++){const i=(y*size+px)*4,a=dots[i+3]/255;if(a>.02)height[(y+from)*n+px+from]=a*(.6+1.3*(dots[i]*.3+dots[i+1]*.5+dots[i+2]*.2)/255)}
+        resolve(relief(blur(height,n,n,1.15),n,n,.95));
+      };
+      image.src=PROMOTION_LOGO_DATA_URL;
+    });
+    return emblemTile;
+  }
+
+  /* every hanko in the same cinnabar ink, whatever red its picture has: the drawing
+     alone is taken from the picture; the ink is a little denser along its edges */
+  const inked=new Map();
+  function ink(image){
+    const name=(image.src||'').slice(-80)+(image.src||'').length;
+    if(inked.has(name))return inked.get(name);
+    const n=560,c=canvas(n,n),x=c.getContext('2d',{willReadFrequently:true}),iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height,k=n/Math.max(iw,ih);
+    x.imageSmoothingQuality='high';x.drawImage(image,(n-iw*k)/2,(n-ih*k)/2,iw*k,ih*k);
+    const frame=x.getImageData(0,0,n,n),data=frame.data,cover=new Float32Array(n*n),r=dice(9),raw=new Float32Array(n*n);
+    let x0=n,y0=n,x1=0,y1=0;
+    for(let i=0;i<n*n;i++){
+      cover[i]=soft(.1,.86,data[i*4+3]/255*(255-Math.min(data[i*4+1],data[i*4+2]))/235);raw[i]=r();
+      if(cover[i]>.5){const px=i%n,py=Math.floor(i/n);x0=Math.min(x0,px);x1=Math.max(x1,px+1);y0=Math.min(y0,py);y1=Math.max(y1,py+1)}
+    }
+    if(x1<=x0){x0=y0=0;x1=y1=n}
+    const near=blur(cover,n,n,1.8),wide=blur(raw,n,n,30);let low=1,top=0;for(const v of wide){low=Math.min(low,v);top=Math.max(top,v)}
+    for(let i=0;i<n*n;i++){
+      const rim=Math.min(1,Math.max(0,(1-near[i])*1.5))*.75,dense=.9+.1*(wide[i]-low)/(top-low);
+      data[i*4]=162-44*rim;data[i*4+1]=27-13*rim;data[i*4+2]=20-4*rim;data[i*4+3]=255*cover[i]*(dense+(1-dense)*rim);
+    }
+    x.putImageData(frame,0,0);
+    const made={picture:c,x:x0,y:y0,w:x1-x0,h:y1-y0};
+    if(inked.size>24)inked.clear();
+    inked.set(name,made);
+    return made;
+  }
+
+  function foil(x,x0,y0,x1,y1){
+    const g=x.createLinearGradient(x0,y0,x1,y1);
+    FOIL.forEach(([at,color])=>g.addColorStop(at,color));
+    return g;
+  }
+  const tiled=(x,tile,scale)=>{const p=x.createPattern(tile,'repeat');if(p.setTransform)p.setTransform(new DOMMatrix([scale,0,0,scale,0,0]));return p};
+  /* corners turned inwards, the Japanese way */
+  function corners(x,x0,y0,x1,y1,q){
+    x.beginPath();x.moveTo(x0+q,y0);x.lineTo(x1-q,y0);x.arc(x1,y0,q,Math.PI,Math.PI/2,true);x.lineTo(x1,y1-q);x.arc(x1,y1,q,-Math.PI/2,Math.PI,true);
+    x.lineTo(x0+q,y1);x.arc(x0,y1,q,0,-Math.PI/2,true);x.lineTo(x0,y0+q);x.arc(x0,y0,q,Math.PI/2,0,true);x.closePath();
+  }
+  const star=(x,cx,cy,s)=>{
+    const k=s*.16;
+    x.beginPath();x.moveTo(cx,cy-s);
+    x.quadraticCurveTo(cx+k,cy-k,cx+s,cy);x.quadraticCurveTo(cx+k,cy+k,cx,cy+s);
+    x.quadraticCurveTo(cx-k,cy+k,cx-s,cy);x.quadraticCurveTo(cx-k,cy-k,cx,cy-s);x.closePath();
+  };
+  /* a thin rule that swells to a star in the middle */
+  function rule(x,cx,y,half,color){
+    x.save();x.fillStyle=color;
+    [-1,1].forEach(side=>{x.beginPath();x.moveTo(cx+side*13,y-.75);x.lineTo(cx+side*half,y-.15);x.lineTo(cx+side*half,y+.15);x.lineTo(cx+side*13,y+.75);x.closePath();x.fill()});
+    star(x,cx,y,6.5);x.fill();x.restore();
+  }
+  return{canvas,dice,soft,cotton,grain,waves,loadEmblem,ink,foil,tiled,corners,star,rule};
+})();
+
+const BookPages=(()=>{
+  const A=BookArt,W=800,H=1090,OVER=12,BW=W+OVER,BH=H+OVER*2;
+  const INK='#2c1e1a',SOFT='#6f5c50',RED='#701629',LINE='rgba(130,94,44,.34)',X0=86,X1=W-86,MID=W/2,WIDE=X1-X0;
+  const SERIF='"Crimson Pro",Georgia,serif',TITLE='Cinzel,"Crimson Pro",Georgia,serif',BRUSH='"Yuji Boku","Shippori Mincho","Hiragino Mincho ProN","Noto Serif JP",serif';
+  const CJK=/[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff々]+/;
+  /* black leather and gilded page edges, for every book */
+  const LEATHER=['#2c2929','#0b0a0b'],GILT=[[0,'#7d5c2c'],[.2,'#d9b878'],[.38,'#f3e2b8'],[.55,'#b88f52'],[.8,'#e6c98f'],[1,'#80602f']];
+  const gilt=(x,x0,y0,x1,y1)=>{const g=x.createLinearGradient(x0,y0,x1,y1);GILT.forEach(([at,color])=>g.addColorStop(at,color));return g};
+
+  /* ---------- writing ---------- */
+  class Pen{
+    constructor(x,log){this.x=x;this.log=log||null}
+    /* Japanese parts get the brush, everything else the serif */
+    runs(value,o){
+      const size=o.size||20,plain=(o.italic?'italic ':'')+(o.weight||400)+' '+size+'px '+(o.face||SERIF),brush='400 '+Math.round(size*(o.face===BRUSH?1:.94)*10)/10+'px '+BRUSH,out=[];
+      let rest=String(value);
+      while(rest){
+        const hit=rest.match(CJK);
+        if(!hit){out.push([rest,plain]);break}
+        if(hit.index)out.push([rest.slice(0,hit.index),plain]);
+        out.push([hit[0],brush]);
+        rest=rest.slice(hit.index+hit[0].length);
+      }
+      return out;
+    }
+    width(value,o={}){
+      const track=o.track||0;let sum=0;
+      this.runs(value,o).forEach(([part,font])=>{this.x.font=font;sum+=this.x.measureText(part).width+track*Array.from(part).length});
+      return sum-(track&&value?track:0);
+    }
+    text(value,px,py,o={}){
+      value=String(value);
+      const x=this.x,width=this.width(value,o),align=o.align||'left',track=o.track||0;
+      let at=align==='center'?px-width/2:align==='right'?px-width:px;
+      if(this.log&&!o.quiet&&value.trim())this.log.push({t:value,x:at,y:py,s:o.size||20,w:width});
+      x.textBaseline='alphabetic';x.textAlign='left';
+      const paint=(dx,dy,color)=>{
+        let cursor=at;x.fillStyle=color;
+        this.runs(value,o).forEach(([part,font])=>{
+          x.font=font;
+          if(!track){x.fillText(part,cursor+dx,py+dy);cursor+=x.measureText(part).width;return}
+          Array.from(part).forEach(letter=>{x.fillText(letter,cursor+dx,py+dy);cursor+=x.measureText(letter).width+track});
+        });
+      };
+      if(o.foil){paint(0,-1.3,'rgba(0,0,0,.6)');paint(0,1.3,'rgba(255,240,215,.13)');paint(0,0,o.color||A.foil(x,at,py-(o.size||20),at+Math.max(260,width),py+90))}
+      else paint(0,0,o.color||INK);
+      return width;
+    }
+    fit(value,max,o,least){let size=o.size;while(size>least&&this.width(value,Object.assign({},o,{size}))>max)size-=.5;return size}
+    wrap(value,max,o={}){
+      const lines=[];let line='';
+      String(value).split(/\s+/).filter(Boolean).forEach(word=>{
+        const next=line?line+' '+word:word;
+        if(this.width(next,o)<=max){line=next;return}
+        if(line){lines.push(line);line=''}
+        /* a word wider than the line, or Japanese without spaces */
+        while(this.width(word,o)>max&&word.length>1){let cut=word.length-1;while(cut>1&&this.width(word.slice(0,cut),o)>max)cut--;lines.push(word.slice(0,cut));word=word.slice(cut)}
+        line=word;
+      });
+      if(line)lines.push(line);
+      return lines;
+    }
+    lines(list,px,py,o,lead){list.forEach((line,index)=>this.text(line,px,py+index*lead,o));return py+(list.length-1)*lead}
+    hair(x0,x1,y,color,width){const x=this.x;x.save();x.strokeStyle=color||LINE;x.lineWidth=width||1;x.beginPath();x.moveTo(x0,y);x.lineTo(x1,y);x.stroke();x.restore()}
+  }
+  const scratch=()=>new Pen(A.canvas(4,4).getContext('2d'));
+
+  /* ---------- paper ---------- */
+  const blank=new Map();
+  /* pressed into every page, without colour: waves along the head and the foot, wave fans in the corners */
+  function emboss(x){
+    const m=45,layer=A.canvas(W*1.6,H*1.6),q=layer.getContext('2d');
+    q.scale(1.6,1.6);A.corners(q,m,m,W-m,H-m,17);q.clip();
+    q.fillStyle=A.tiled(q,A.waves(),.5);q.fillRect(0,0,W,H);
+    const fade=q.createLinearGradient(0,m,0,H-m);
+    [[0,1],[.13,.28],[.2,0],[.78,0],[.88,.3],[1,1]].forEach(([at,a])=>fade.addColorStop(at,'rgba(0,0,0,'+a+')'));
+    q.globalCompositeOperation='destination-in';q.fillStyle=fade;q.fillRect(0,0,W,H);
+    x.save();x.globalAlpha=.42;x.drawImage(layer,0,0,W,H);x.restore();
+    /* the fans */
+    x.save();A.corners(x,m,m,W-m,H-m,17);x.clip();
+    [[m,m],[W-m,m],[m,H-m],[W-m,H-m]].forEach(([cx,cy])=>{
+      x.fillStyle='#f6efe0';x.beginPath();x.arc(cx,cy,78,0,7);x.fill();
+      x.fillStyle=A.tiled(x,A.cotton(),.62);x.fill();
+      [30,42,54,66,78].forEach((r,i)=>[[-1,-1,'rgba(255,255,255,.95)'],[1,1,'rgba(120,90,50,.36)'],[0,0,'#f8f1e3']].forEach(([dx,dy,color])=>{x.beginPath();x.arc(cx+dx,cy+dy,r,0,7);x.strokeStyle=color;x.lineWidth=i===4?4.4:3;x.stroke()}));
+    });
+    x.restore();
+  }
+  /* side: 'L' or 'R'; the spine is on the inner side */
+  function paper(side){
+    if(blank.has(side))return blank.get(side);
+    const k=1.6,c=A.canvas(W*k,H*k),x=c.getContext('2d');
+    x.scale(k,k);
+    x.fillStyle='#f6efdf';x.fillRect(0,0,W,H);
+    let g=x.createRadialGradient(MID,H*.42,80,MID,H*.46,820);
+    g.addColorStop(0,'rgba(255,252,243,.72)');g.addColorStop(.62,'rgba(250,243,228,.2)');g.addColorStop(1,'rgba(214,190,146,.30)');
+    x.fillStyle=g;x.fillRect(0,0,W,H);
+    x.fillStyle=A.tiled(x,A.cotton(),.62);x.fillRect(0,0,W,H);
+    /* a raised border with a gold line inside it */
+    const edge=(m,q,width,light,dark)=>{
+      [[-1.1,-1.1,light],[1.1,1.1,dark]].forEach(([dx,dy,color])=>{x.save();x.translate(dx,dy);A.corners(x,m,m,W-m,H-m,q);x.strokeStyle=color;x.lineWidth=width;x.stroke();x.restore()});
+      A.corners(x,m,m,W-m,H-m,q);x.strokeStyle='#f7f0e1';x.lineWidth=width;x.stroke();
+    };
+    edge(33,17,6,'rgba(255,255,255,.95)','rgba(126,96,54,.30)');
+    emboss(x);
+    A.corners(x,45,45,W-45,H-45,17);x.strokeStyle=A.foil(x,0,0,W,H);x.lineWidth=1.5;x.stroke();
+    /* the paper dips towards the spine */
+    const inner=side==='L'?W:0,sign=side==='L'?-1:1;
+    g=x.createLinearGradient(inner,0,inner+sign*150,0);
+    [[0,.50],[.06,.30],[.2,.13],[.45,.045],[1,0]].forEach(([at,a])=>g.addColorStop(at,'rgba(70,44,22,'+a+')'));
+    x.fillStyle=g;x.fillRect(0,0,W,H);
+    g=x.createLinearGradient(inner+sign*70,0,inner+sign*300,0);
+    g.addColorStop(0,'rgba(255,253,246,0)');g.addColorStop(.45,'rgba(255,253,246,.32)');g.addColorStop(1,'rgba(255,253,246,0)');
+    x.fillStyle=g;x.fillRect(0,0,W,H);
+    const outer=side==='L'?0:W;
+    g=x.createLinearGradient(outer,0,outer-sign*46,0);g.addColorStop(0,'rgba(110,78,40,.16)');g.addColorStop(1,'rgba(110,78,40,0)');
+    x.fillStyle=g;x.fillRect(0,0,W,H);
+    blank.set(side,c);
+    return c;
+  }
+  function press(x,tile,cx,cy,size,alpha){if(!tile)return;x.save();x.globalAlpha=alpha;x.drawImage(tile,cx-size/2,cy-size/2,size,size);x.restore()}
+  const contain=(image,w,h)=>{const iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height,k=Math.min(w/iw,h/ih);return[iw*k,ih*k]};
+  function picture(x,image,cx,cy,w,h){if(!image)return;const [iw,ih]=contain(image,w,h);x.imageSmoothingQuality='high';x.drawImage(image,cx-iw/2,cy-ih/2,iw,ih)}
+
+  /* ---------- the portrait: a slim gold ring, a breath of paper, the photo ---------- */
+  function portrait(pen,image,cx,cy,R){
+    const x=pen.x,disc=(r,fill)=>{x.beginPath();x.arc(cx,cy,r,0,7);x.fillStyle=fill;x.fill()},ring=(r,w,color)=>{x.beginPath();x.arc(cx,cy,r,0,7);x.lineWidth=w;x.strokeStyle=color;x.stroke()};
+    const slope=(r,...stops)=>{const g=x.createLinearGradient(cx-r*.72,cy-r*.72,cx+r*.72,cy+r*.72);stops.forEach((color,i)=>g.addColorStop(i/(stops.length-1),color));return g};
+    /* a fine line outside, lying flat on the paper */
+    ring(R-.6,1.2,slope(R,'#b98d50','#e2c388','#a57c42'));
+    /* the ring itself: polished, rounded, with its shadow on the paper */
+    const outer=R-9,wide=8.5,inner=outer-wide;
+    x.save();x.shadowColor='rgba(58,32,14,.38)';x.shadowBlur=18*pen.k;x.shadowOffsetY=8*pen.k;disc(outer,'#a57c42');x.restore();
+    disc(outer,slope(outer,'#f4e2b8','#c89f61','#8f6a37','#c69c5e','#ecd3a0'));
+    ring(outer-wide/2,wide*.42,slope(outer,'#fff6de','#e6c88f','#c79f63','#f2dfb2','#fff1cf'));
+    ring(outer-.4,.8,'rgba(98,66,26,.45)');ring(inner+.4,.9,'rgba(98,66,26,.55)');
+    x.save();x.beginPath();x.arc(cx,cy,inner,0,7);x.clip();
+    if(image){
+      const iw=image.naturalWidth||image.width,ih=image.naturalHeight||image.height,side=Math.min(iw,ih),sy=ih>iw?Math.min(ih-side,Math.max(0,(ih-side)*.14)):0;
+      x.imageSmoothingQuality='high';x.drawImage(image,(iw-side)/2,sy,side,side,cx-inner,cy-inner,inner*2,inner*2);
+    }else{
+      const back=x.createRadialGradient(cx,cy-30,10,cx,cy,inner);back.addColorStop(0,'#3a2c2e');back.addColorStop(1,'#1b1415');x.fillStyle=back;x.fillRect(cx-inner,cy-inner,inner*2,inner*2);
+      pen.text('魔',cx,cy+inner*.34,{size:inner*.98,face:BRUSH,align:'center',color:'rgba(226,193,136,.8)',quiet:true});
+    }
+    /* the photo lies a little deeper than the ring */
+    x.beginPath();x.rect(cx-R*2,cy-R*2,R*4,R*4);x.moveTo(cx+inner,cy);x.arc(cx,cy,inner,0,Math.PI*2,true);x.closePath();x.shadowColor='rgba(20,6,2,.55)';x.shadowBlur=13*pen.k;x.shadowOffsetY=3*pen.k;x.fillStyle='#000';x.fill();
+    x.restore();
+  }
+
+  /* ---------- parts of a page ---------- */
+  const known=decreeKnown,yearOf=value=>{const year=gakuseiYear(known(value));return/^[1-9]年生$/.test(year)?year:known(value)};
+  const termOf=value=>known((String(value||'').match(/\d+\s*A\.\s*R\.?/i)||[value])[0]);
+  /* a contribution may last several semesters: "21–23 A.R.", "1–2年生" */
+  const spanOf=numbers=>{const list=Array.from(new Set(numbers)).sort((a,b)=>a-b),first=list[0],end=list[list.length-1];return list.length<2?String(first):end-first===list.length-1?first+'–'+end:list.join(', ')};
+  const termsOf=item=>(item.semesters||[]).length>1?spanOf(item.semesters)+' A.R.':termOf(item.semester);
+  const yearsOf=item=>{const years=(String(item.nensei||'').match(/[1-7](?=\s*(?:NENSEI|年生))/gi)||[]).map(Number);return years.length>1?spanOf(years.length===2&&/-/.test(item.nensei)?Array.from({length:Math.abs(years[1]-years[0])+1},(_,step)=>Math.min(...years)+step):years)+'年生':yearOf(item.nensei)};
+  const numberOf=value=>Number((String(value||'').match(/\d+/)||[0])[0]);
+  function heading(pen,title,line){
+    const size=pen.fit(title,WIDE,{size:40,face:TITLE,weight:500},24);
+    pen.text(title,MID,118,{size,face:TITLE,weight:500,align:'center',color:RED});
+    if(line)pen.text(line,MID,151,{size:21.5,italic:true,align:'center',color:SOFT});
+    A.rule(pen.x,MID,line?179:154,180,'#a47c42');
+  }
+  /* one size for a whole column: the largest at which every entry stays on one line */
+  const evenSize=(pen,list,max,o,least)=>list.reduce((size,value)=>Math.min(size,pen.fit(value,max,o,least)),o.size);
+  const caption=(pen,value,y)=>{pen.text(value,X0,y,{size:22,face:TITLE,weight:500,color:RED});return y};
+  /* figures side by side, thin lines between them */
+  function figures(pen,list,y,main){
+    const cell=WIDE/list.length,even=evenSize(pen,list.filter((_,index)=>index!==main).map(([,value])=>value||'–'),cell-22,{size:27,weight:700},16);
+    list.forEach(([label,value],index)=>{
+      const cx=X0+cell*(index+.5),big=index===main,o={size:big?46:even,weight:700};
+      if(index){pen.x.save();pen.x.strokeStyle=LINE;pen.x.beginPath();pen.x.moveTo(X0+cell*index,y-26);pen.x.lineTo(X0+cell*index,y+28);pen.x.stroke();pen.x.restore()}
+      pen.text(value||'–',cx,y+(big?6:0),Object.assign({},o,{size:big?pen.fit(value||'–',cell-14,o,15):even,align:'center',color:big?RED:INK}));
+      pen.text(label,cx,y+(big?34:27),{size:17.5,align:'center',color:SOFT});
     });
   }
-  sheets.forEach((item,number)=>{
-    if(number<sheets.length-1)item.signs.classList.add('is-open');
-    item.number(number+1,sheets.length);
-  });
-  return{pages:sheets.map(item=>item.page),fits:!sheets[0].full(),first:sheets[0].count};
-}
-
-function createLetterPages(payload,record){
-  const host=transcriptElement('div','','',document.body);
-  host.setAttribute('aria-hidden','true');
-  host.style.cssText='position:fixed;left:-20000px;top:0;width:816px;visibility:hidden;pointer-events:none;z-index:-2147483647';
-  try{
-    let result=null;
-    for(let level=0;level<3;level++){
-      result=composeLetter(payload,record,host,level,false);
-      if(result.fits)break;
-    }
-    /* still too long for one page: comfortable spacing again, more pages */
-    for(let level=0;level<4&&!result.fits;level++){
-      const next=composeLetter(payload,record,host,level,true);
-      if(next.fits&&(next.first>1||level>1)||level===3)result=Object.assign(next,{fits:true});
-    }
-    result.pages.forEach(page=>page.remove());
-    return result.pages;
-  }finally{
-    host.remove();
+  const kanjiMark=(pen,value,cx,y,row)=>{
+    const mark=acfParseMark(value);
+    if(!mark.kanji){pen.text(known(mark.raw)||'–',cx,y,{size:20,align:'center',color:mark.raw?INK:SOFT});return}
+    const o={size:Math.min(mark.kanji.length>1?20:25,row*.78),face:BRUSH},w=pen.width(mark.kanji,o);
+    if(mark.letter)pen.text(mark.letter,cx-w/2-3,y,{size:20,align:'right',color:SOFT});
+    pen.text(mark.kanji,cx+(mark.letter?w/2+3:0),y+1.5,Object.assign({align:'center',color:RED},o));
+  };
+  /* subject names: the room beside the scores, and their size on every page of a book */
+  const NAMES=270,NAME={size:19.5},subjectSize=(pen,records)=>evenSize(pen,records.flatMap(record=>(record&&Array.isArray(record.subjects)?record.subjects:[]).map(item=>known(item&&item.name)||'–')),NAMES,NAME,17);
+  function subjectName(pen,value,base,max,size){
+    if(pen.width(value,{size})<=max){pen.text(value,X0,base,{size});return}
+    const lines=pen.wrap(value,max,{size}).slice(0,2);pen.lines(lines,X0,base-(lines.length>1?size*.47:0),{size},size*.95);
   }
+  function subjectTable(pen,subjects,y,row,size){
+    const cols=[[392,'Class 60%'],[463,'Raw exam'],[534,'Exam 40%'],[601,'Score'],[670,'Grade']],head={size:15.5,color:SOFT,align:'center'};
+    pen.text('Subject',X0,y,{size:15.5,color:SOFT});
+    cols.forEach(([cx,label])=>pen.text(label,cx,y,head));
+    pen.hair(X0,X1,y+11,'rgba(112,22,41,.5)',1.2);
+    subjects.forEach((subject,index)=>{
+      const base=y+11+row*index+row/2+size*.32;
+      subjectName(pen,known(subject.name)||'–',base,NAMES,size);
+      [[392,subject.nak],[463,subject.rawExam],[534,subject.shiken]].forEach(([cx,value])=>pen.text(known(value)||'–',cx,base,{size,align:'center',color:known(value)?INK:SOFT}));
+      pen.text(known(subject.numberMark)||'–',601,base,{size:size+1,weight:700,align:'center'});
+      kanjiMark(pen,subject.kanjiMark,670,base,row);
+      pen.hair(X0,X1,y+11+row*(index+1),LINE,.9);
+    });
+    return y+11+row*subjects.length;
+  }
+  const DEEDS=[['Quidditch','quidditch'],['Combat','combat'],['Quest','quest'],['Shiken','shiken']],WORDING={PARTICIPATED:'Participated',NOT_PARTICIPATED:'Not participated',NOT_ELIGIBLE:'Not eligible'};
+  function activities(pen,participation,y){
+    caption(pen,'Activities',y);
+    const cell=WIDE/4;
+    DEEDS.forEach(([label,key],index)=>{
+      const code=participation&&participation[key]&&participation[key].code,done=code==='PARTICIPATED',x=pen.x,left=X0+cell*index;
+      x.save();x.beginPath();x.arc(left+9,y+29,done?6.5:6,0,7);
+      if(done){x.fillStyle=RED;x.fill();x.strokeStyle='#f6efdf';x.lineWidth=1.8;x.beginPath();x.moveTo(left+6,y+29.4);x.lineTo(left+8.3,y+31.6);x.lineTo(left+12.2,y+26.8);x.stroke()}
+      else{x.strokeStyle='rgba(111,92,80,.6)';x.lineWidth=1.2;x.stroke()}
+      x.restore();
+      pen.text(label,left+24,y+35,{size:20,weight:done?700:400,color:done?INK:SOFT});
+      pen.text(WORDING[code]||'–',left+24,y+56,{size:16.5,color:SOFT});
+    });
+    return y+56;
+  }
+  /* lists: what was earned on the left, its words from the same line on in every list */
+  const LEFT=220,BETWEEN=20;
+  /* one title: brush and subject on the left, reading on the right */
+  function award(pen,item,when){
+    const title=decreeTitle(item.title),subject=known(item.achievement)?formatAchievementTitleCase(item.achievement):'',left=LEFT,gap=BETWEEN,right=WIDE-left-gap-when;
+    const body={size:19.5},small={size:16.5,italic:true,color:SOFT};
+    const kanji=title.kanji,ks=kanji?pen.fit(kanji,left,{size:27,face:BRUSH},17):0;
+    const first=kanji?null:pen.wrap(title.reading,left+gap+right,{size:20.5,weight:700});
+    const reading=kanji?pen.wrap(title.reading,right,body):[],under=subject?pen.wrap(subject,kanji?left:left+gap+right,small):[];
+    const leftHigh=kanji?30+under.length*18:first.length*23+under.length*18,rightHigh=reading.length*22;
+    const high=Math.max(leftHigh,rightHigh)+18;
+    return{high,draw:(p,y)=>{
+      if(kanji){
+        p.text(kanji,X0,y+30,{size:ks,face:BRUSH,color:RED});
+        p.lines(under,X0,y+50,small,18);
+        p.lines(reading,X0+left+gap,y+27,body,22);
+      }else{p.lines(first,X0,y+27,{size:20.5,weight:700},23);p.lines(under,X0,y+27+first.length*23-4,small,18)}
+      if(when){p.text(yearOf(item.nensei)||'–',X1,y+27,{size:19,align:'right'});p.text(termOf(item.semester)||'–',X1,y+47,{size:16.5,align:'right',color:SOFT})}
+      p.hair(X0,X1,y+high,LINE,.9);
+    }};
+  }
+  /* ---------- a full semester: two entries beside each other, a little smaller ---------- */
+  const GAP=28,HALF=(WIDE-GAP)/2;
+  function awardCell(pen,item,tight){
+    const title=decreeTitle(item.title),subject=known(item.achievement)?formatAchievementTitleCase(item.achievement):'',less=tight===2?1:0,body={size:16.5-less},small={size:15-less,italic:true,color:SOFT},plain={size:18-less,weight:700},lead=17-less;
+    const ks=title.kanji?pen.fit(title.kanji,HALF,{size:23-less*2,face:BRUSH},15):0,first=title.kanji?[]:pen.wrap(title.reading,HALF,plain),reading=title.kanji?pen.wrap(title.reading,HALF,body):[];
+    /* short of room: the subject stands beside the brush letters */
+    const beside=Boolean(tight&&title.kanji&&subject&&pen.width(title.kanji,{size:ks,face:BRUSH})+16+pen.width(subject,small)<=HALF),under=subject&&!beside?pen.wrap(subject,HALF,small):[];
+    return{high:(title.kanji?26-less*2+reading.length*lead:3+first.length*20)+under.length*15+8-less*2,draw:(p,x0,y)=>{
+      let at=y+(title.kanji?24-less*2:20);
+      if(title.kanji){
+        p.text(title.kanji,x0,at,{size:ks,face:BRUSH,color:RED});
+        if(beside)p.text(subject,x0+HALF,at-1,Object.assign({align:'right'},small));
+        at+=19-less;p.lines(reading,x0,at,body,lead);at+=reading.length*lead-1;
+      }else{p.lines(first,x0,at,plain,20);at+=first.length*20-3}
+      p.lines(under,x0,at,small,15);
+    }};
+  }
+  const inPairs=cells=>Array.from({length:Math.ceil(cells.length/2)},(_,row)=>{
+    const pair=cells.slice(row*2,row*2+2),high=Math.max(...pair.map(cell=>cell.high));
+    return{high,draw:(p,y)=>{pair.forEach((cell,side)=>cell.draw(p,X0+side*(HALF+GAP),y));p.hair(X0,X1,y+high,LINE,.9)}};
+  });
+  function service(pen,item,when){
+    const body={size:19.5},left=LEFT,right=WIDE-left-BETWEEN-when,office=pen.wrap(known(item.officeEvent)||'–',left,{size:20,weight:700}),deed=pen.wrap(known(item.contribution)||'–',right,body),high=Math.max(office.length*22,deed.length*22,40)+16;
+    return{high,draw:(p,y)=>{
+      p.lines(office,X0,y+26,{size:20,weight:700},22);p.lines(deed,X0+left+BETWEEN,y+26,body,22);
+      p.text(yearsOf(item)||'–',X1,y+26,{size:19,align:'right'});p.text(termsOf(item)||'–',X1,y+46,{size:16.5,align:'right',color:SOFT});
+      p.hair(X0,X1,y+high,LINE,.9);
+    }};
+  }
+  /* one signature: the hanko, beside it the name, a gold line and the title.
+     It is centred in the room from left to left+wide. */
+  const SIGN=902,STAMP=92,BESIDE=20,SIGNER={size:21,face:TITLE,weight:500},OFFICE={size:17.5,italic:true};
+  /* two lines at most, the longer one below: "Student" over "Affairs Office" */
+  function nameLines(pen,name,room,o){
+    const words=String(name).split(/\s+/).filter(Boolean),wide=value=>pen.width(value,o);
+    if(wide(name)<=room||words.length<2)return pen.wrap(name,room,o);
+    const ways=words.slice(1).map((_,at)=>[words.slice(0,at+1).join(' '),words.slice(at+1).join(' ')]).filter(pair=>Math.max(...pair.map(wide))<=room);
+    return ways.length?ways.sort((a,b)=>Math.max(...a.map(wide))-Math.max(...b.map(wide))||wide(a[0])-wide(b[0]))[0]:pen.wrap(name,room,o);
+  }
+  const signerSize=(pen,name,room)=>{let size=SIGNER.size;while(size>13.5&&nameLines(pen,name,room,Object.assign({},SIGNER,{size})).length>2)size-=.5;return size};
+  /* how a signature is set: its lines and the width of its words */
+  function signerSet(pen,person,room,size){
+    const o=Object.assign({},SIGNER,{size}),lines=nameLines(pen,person.name,room,o).slice(0,2),office=Object.assign({},OFFICE,{size:pen.fit(person.title,room,OFFICE,12),color:SOFT});
+    return{o,lines,office,text:Math.max(pen.width(person.title,office),...lines.map(line=>pen.width(line,o)))};
+  }
+  function signer(pen,person,start,cy,{o,lines,office}){
+    const x=pen.x,tx=start+(person.image?STAMP+BESIDE:0),lead=o.size*1.2;
+    if(person.image){
+      const made=A.ink(person.image),k=STAMP/Math.max(made.w,made.h),w=made.w*k,h=made.h*k;
+      x.save();x.globalCompositeOperation='multiply';x.globalAlpha=.96;x.imageSmoothingQuality='high';
+      x.drawImage(made.picture,made.x,made.y,made.w,made.h,start+(STAMP-w)/2,cy-h/2,w,h);x.restore();
+    }
+    /* capitals, line and title together stand in the middle of the hanko */
+    const caps=o.size*.68,high=caps+(lines.length-1)*lead+14+22,first=cy-high/2+caps,line=first+(lines.length-1)*lead+14;
+    pen.lines(lines,tx,first,o,lead);
+    pen.hair(tx,tx+44,line,'#b08a4e',1.3);
+    pen.text(person.title,tx,line+21,office);
+  }
+  /* headmaster on the left, student affairs on the right, a thin gold line in the
+     middle. Both halves are equally wide; the outer edges stand under the edges of the text above. */
+  function signatures(pen,who){
+    const x=pen.x,cy=962,pair=[who.headmaster,who.affairs],before=person=>person.image?STAMP+BESIDE:0,most=WIDE/2-18,size=Math.min(...pair.map(person=>signerSize(pen,person.name,most-before(person))));
+    const sets=pair.map(person=>signerSet(pen,person,most-before(person),size)),wide=Math.max(...sets.map((set,side)=>before(pair[side])+set.text));
+    const g=x.createLinearGradient(0,cy-46,0,cy+46);g.addColorStop(0,'rgba(164,124,66,0)');g.addColorStop(.5,'rgba(164,124,66,.8)');g.addColorStop(1,'rgba(164,124,66,0)');
+    x.save();x.fillStyle=g;x.fillRect(MID-.6,cy-46,1.2,92);x.restore();
+    pair.forEach((person,side)=>signer(pen,person,side?X1-wide:X0,cy,sets[side]));
+  }
+  /* one signature on a piece of the page, to look at before it is saved */
+  function card(canvas,person){
+    const w=344,h=128,k=Math.max(1.5,(canvas.clientWidth||w)/w*Math.min(3,window.devicePixelRatio||1)),x=canvas.getContext('2d'),pen=new Pen(x);
+    canvas.width=Math.round(w*k);canvas.height=Math.round(h*k);
+    x.setTransform(k,0,0,k,0,0);pen.k=k;x.imageSmoothingQuality='high';
+    x.drawImage(paper('L'),160*1.6,470*1.6,w*1.6,h*1.6,0,0,w,h);
+    const before=person.image?STAMP+BESIDE:0,room=w-44-before,set=signerSet(pen,person,room,signerSize(pen,person.name,room));
+    signer(pen,person,(w-before-set.text)/2,h/2,set);
+  }
+  const folio=(pen,number)=>pen.text(String(number),MID,1074,{size:16,align:'center',color:'#8a7763'});
+
+  /* ---------- pages ----------
+     A page is {name, section, draw(pen, side)}. */
+  function identity(student,art,facts,issued){
+    return{name:'Student',section:'Student',draw:pen=>{
+      const x=pen.x;
+      pen.text('魔法所',MID+7,97,{size:29,face:BRUSH,track:14,align:'center',color:RED});
+      pen.text('Mahoutokoro Institute of Spirit and Magic',MID,126,{size:20,italic:true,align:'center',color:SOFT});
+      portrait(pen,art.photo,MID,340,178);
+      const name=known(student.namaLatin)||'–',o={size:40,face:TITLE,weight:500},size=pen.fit(name,WIDE,o,29),one=pen.width(name,Object.assign({},o,{size}))<=WIDE;
+      let y=588;
+      if(one)pen.text(name,MID,y,Object.assign({},o,{size,align:'center'}));
+      else{const lines=pen.wrap(name,WIDE,Object.assign({},o,{size:31}));pen.lines(lines,MID,y-14,Object.assign({},o,{size:31,align:'center'}),35);y+=(lines.length-1)*35-14}
+      const kanji=known(student.namaKanji);
+      if(kanji){y+=45;pen.text(kanji,MID+3,y,{size:pen.fit(kanji,WIDE,{size:33,face:BRUSH,track:6},20),face:BRUSH,track:6,align:'center',color:RED})}
+      y+=31;A.rule(x,MID,y,210,'#a47c42');
+      const rows=Math.ceil(facts.length/2),step=rows>2?66:72,top=y+16;
+      facts.forEach(([label,value],index)=>{
+        const lone=index===facts.length-1&&facts.length%2,cx=lone?MID:MID+(index%2?1:-1)*154,py=top+Math.floor(index/2)*step,v={size:25,weight:700};
+        pen.text(label,cx,py+25,{size:17.5,align:'center',color:SOFT});
+        pen.text(value,cx,py+52,Object.assign({},v,{size:pen.fit(value,278,v,15),align:'center'}));
+        if(index%2){x.save();x.strokeStyle=LINE;x.beginPath();x.moveTo(MID,py+10);x.lineTo(MID,py+58);x.stroke();x.restore()}
+      });
+      const foot=top+rows*step-8;picture(x,art.crest,MID,(foot+(issued?1006:1040))/2,90,90);
+      if(issued)pen.text('Issued '+issued,MID,1025,{size:17,italic:true,align:'center',color:SOFT});
+    }};
+  }
+  /* one semester: scores, activities and the achievements of that semester.
+     The first of these arrangements that fits on one page is taken. */
+  function semester(record,who,options){
+    const pen=scratch(),pages=[],subjects=(Array.isArray(record.subjects)?record.subjects:[]).filter(item=>known(item&&item.name)||known(item&&item.numberMark));
+    const earned=(Array.isArray(record.achievements)?record.achievements:[]).filter(item=>known(item&&item.title)||known(item&&item.achievement));
+    const term=termOf(record.semesterTitle||record.sheetName)||'–',year=yearOf(record.nenseiLabel),remarks=known(record.remarks),remarkLines=remarks?pen.wrap(remarks,WIDE-96,{size:19.5}):[];
+    const stats=[['Average score',known(record.averageNumberMark)],['Grade status',decreeSentence(record.gradeStatus)],['Ranking result',decreeSentence(record.rankingResult)],['Total GP',known(record.totalGp).replace(/\s*GP$/i,'')],['Total FHP',known(record.totalFhp).replace(/\s*FHP$/i,'')]];
+    const base=subjects.length>12?30:subjects.length>8?34:44,fits=Math.max(1,Math.floor((SIGN-40-268-70)/30));
+    /* ---- arrangements ---- */
+    const short=remarkLines.length===1&&pen.width(remarks,{size:18})<=WIDE-250;
+    const plan=(rows,row,tight)=>{
+      const tail=remarkLines.length&&!(tight&&short)?30+remarkLines.length*23:0,lead=[42,31,28][tight];
+      return{rows,row,tight,tail,lead,need:303+11+Math.max(1,subjects.length)*row+[96,90,87][tight]+(rows.length?lead+12+rows.reduce((high,item)=>high+item.high,0):lead+36)+tail};
+    };
+    const choices=[plan(earned.map(item=>award(pen,item,0)),base,0),...(base>41?[plan(earned.map(item=>award(pen,item,0)),40,0)]:[])];
+    if(earned.length)[[0,Math.min(base,34)],[1,Math.min(base,28)],[2,Math.min(base,26)]].forEach(([tight,row])=>choices.push(plan(inPairs(earned.map(item=>awardCell(pen,item,tight))),row,tight)));
+    const chosen=subjects.length<=fits&&choices.find(item=>item.need<=SIGN)||choices[Math.min(1,choices.length-1)],{rows,tight,tail,lead}=chosen;
+    let row=chosen.row,air=0;
+    /* little to show: the lines stand further apart */
+    const spare=SIGN-chosen.need;
+    if(spare>24&&subjects.length<=fits)air=Math.min(30,(spare-14)/3);
+    /* every table of the book has the same letters; only a crowded one goes smaller, as a whole */
+    let size=options.size;
+    if(row<36){const names=subjects.map(item=>known(item.name)||'–');size=evenSize(pen,names,NAMES,{size:Math.min(size,row<31?18:19)},14.5)}
+    /* ---- pages ---- */
+    /* more subjects than any semester has had: they go on, too */
+    const parts=[];for(let i=0;i<Math.max(1,subjects.length);i+=fits)parts.push(subjects.slice(i,i+fits));
+    let sheet=null;
+    const turn=()=>{const mine=sheet={draw:[],y:0},more=pages.length;pages.push({name:term,section:options.section||term,record,draw:p=>{heading(p,term+(more?', continued':''),year);mine.draw.forEach(step=>step(p))}});return sheet};
+    parts.forEach((part,index)=>{
+      turn();
+      let y=222;
+      if(!index){sheet.draw.push(p=>figures(p,stats,231));y=303}
+      const at=y;
+      if(part.length)sheet.draw.push(p=>subjectTable(p,part,at,row,size));
+      else sheet.draw.push(p=>p.text('No subject is recorded for this semester.',X0,at+24,{size:19.5,italic:true,color:SOFT}));
+      sheet.y=y+11+(part.length?row*part.length:36);
+    });
+    if(sheet.y+40+56+(rows.length?90:0)>SIGN-10-(rows.length?0:tail))turn().y=200;
+    const deeds=sheet.y+[40,34,31][tight]+air;
+    sheet.draw.push(p=>{
+      activities(p,record.participation,deeds);
+      if(remarkLines.length&&!tail){const o={size:18},w=p.width(remarks,o);p.text(remarks,X1,deeds,Object.assign({align:'right'},o));p.text('Remarks',X1-w-12,deeds,{size:18,italic:true,align:'right',color:SOFT})}
+    });
+    sheet.y=deeds+56;
+    if(!rows.length){const y=sheet.y+lead+air;sheet.draw.push(p=>{caption(p,'Achievements',y);p.text('No achievement is recorded for this semester.',X0,y+30,{size:19.5,italic:true,color:SOFT})});sheet.y=y+36}
+    else{
+      let at=sheet.y+lead+air,more=false;
+      const open=()=>{const y=at,word=more?', continued':'';sheet.draw.push(p=>{caption(p,'Achievements'+word,y);p.hair(X0,X1,y+12,'rgba(112,22,41,.5)',1.2)});at+=12;more=true};
+      /* the last entry stays with the signatures; before that a page may fill up to its foot */
+      const limit=index=>index===rows.length-1?SIGN-tail:H-74;
+      if(at+12+rows[0].high>limit(0)){turn();at=214}
+      open();
+      rows.forEach((item,index)=>{
+        if(at+item.high>limit(index)){turn();at=214;open()}
+        const y=at;sheet.draw.push(p=>item.draw(p,y));at+=item.high;
+      });
+      sheet.y=at;
+    }
+    if(tail){
+      if(sheet.y+tail>SIGN)turn().y=190;
+      const y=sheet.y+36+air*.6;sheet.draw.push(p=>{p.text('Remarks',X0,y,{size:19.5,italic:true,color:SOFT});p.lines(remarkLines,X0+96,y,{size:19.5},23)});sheet.y=y;
+    }
+    sheet.draw.push(p=>signatures(p,who));
+    return pages;
+  }
+  /* the summary: the scores of every year side by side, signed for the whole book */
+  function summary(model,student,who,letters){
+    const pen=scratch(),{last,list}=transcriptSubjectRows(model.subjectRows),graduated=Boolean(student.isGraduated),pages=[];
+    const mark=value=>formatTranscriptMark(value)||'–',head=graduated?330:310,room=SIGN-19-head,row=list.length*28.4<=room?Math.min(56,room/Math.max(1,list.length)):31,columns=last,cell=Math.min(56,(WIDE-NAMES-8)/columns),start=X1-cell*columns,max=start-X0-10;
+    /* all names in one size, the one of the semester pages when there is room for it */
+    const size=row>=36?letters:evenSize(pen,list.map(item=>item.name),max,{size:Math.min(letters,18)},14.5);
+    const high=item=>Math.max(1,...item.marks.map(marks=>marks.length))>1?row+17*(Math.max(...item.marks.map(marks=>marks.length))-1):row;
+    let rest=list.slice();
+    do{
+      const first=!pages.length,top=first?head:206,mine=[];
+      let y=top+11;
+      while(rest.length){
+        const item=rest[0],h=high(item);
+        /* the last page keeps room for the signatures */
+        if(y+h>(rest.length===1?SIGN-7:H-74)&&mine.length){
+          /* a last page never starts with a single line */
+          while(rest.length<3&&mine.length>3){const [moved,,tall]=mine.pop();rest.unshift(moved);y-=tall}
+          break;
+        }
+        mine.push([rest.shift(),y,h]);y+=h;
+      }
+      const end=!rest.length;
+      pages.push({name:'Summary Record',section:'Summary Record',draw:p=>{
+        heading(p,'Summary Record','All years'+(graduated?'':' so far')+(first?'':', continued'));
+        if(first)figures(p,graduated?[['Study result',mark(model.studyResult)],['Final score',mark(model.finalScore)],['Devoted Student',mark(model.devotedStudentMark)]]:[['Study result',mark(model.studyResult)]],236,graduated?1:0);
+        p.text('Subject',X0,top,{size:15.5,color:SOFT});
+        for(let year=1;year<=columns;year++)p.text(year+'年生',start+cell*(year-.5),top,{size:17,align:'center',color:SOFT});
+        p.hair(X0,X1,top+11,'rgba(112,22,41,.5)',1.2);
+        if(first&&!list.length)p.text('No score is recorded.',X0,top+44,{size:19.5,italic:true,color:SOFT});
+        mine.forEach(([item,at,h])=>{
+          const base=at+row/2+size*.32;
+          subjectName(p,item.name,base,max,size);
+          item.marks.forEach((marks,year)=>{const cx=start+cell*(year+.5);if(!marks.length)p.text('–',cx,base,{size,align:'center',color:'rgba(111,92,80,.55)'});marks.forEach((value,n)=>p.text(value,cx,base+n*17,{size:marks.length>1?17:size+1,weight:700,align:'center'}))});
+          p.hair(X0,X1,at+h,LINE,.9);
+        });
+        if(end)signatures(p,who)
+      }});
+    }while(rest.length);
+    return pages;
+  }
+  function devoted(record,art,graduated){
+    const filled=Boolean(record&&(known(record.devotedStudentTitle)||known(record.devotedStudentScore)));
+    return{name:'Devoted Student',section:'Devoted Student',draw:pen=>{
+      heading(pen,'Devoted Student','7年生');
+      const x=pen.x,title=filled?known(record.devotedStudentTitle)||'–':graduated?'Not recorded':'Studies in progress',subject=filled&&known(record.devotedStudentSubject),score=filled&&known(record.devotedStudentScore);
+      const note=filled||graduated?[]:pen.wrap('This student is still studying, so the record is not complete yet. The Devoted Student work and the final score are added here after graduation.',470,{size:20.5,italic:true});
+      const o={size:31,face:TITLE,weight:500},lines=pen.wrap(title,WIDE-30,o),small=lines.length>3?pen.wrap(title,WIDE-30,Object.assign({},o,{size:24})):lines,size=small===lines?31:24,lead=size*1.26,foot=(subject||score?104:note.length?38+note.length*27:20)+small.length*lead;
+      const top=208,room=H-92-foot-top-40,cy=top+room/2;
+      if(filled&&art.cover){
+        const [w,h]=contain(art.cover,WIDE-70,room-24);
+        x.save();x.shadowColor='rgba(58,32,14,.45)';x.shadowBlur=24*pen.k;x.shadowOffsetY=10*pen.k;x.fillStyle='#fffaf0';x.fillRect(MID-w/2-11,cy-h/2-11,w+22,h+22);x.restore();
+        x.strokeStyle=A.foil(x,MID-w/2,cy-h/2,MID+w/2,cy+h/2);x.lineWidth=2.2;x.strokeRect(MID-w/2-6,cy-h/2-6,w+12,h+12);
+        x.imageSmoothingQuality='high';x.drawImage(art.cover,MID-w/2,cy-h/2,w,h);
+      }else if(filled){
+        pen.text('専',MID,cy+46,{size:132,face:BRUSH,align:'center',color:RED,quiet:true});
+      }else{
+        /* the frame waits for its picture */
+        const h=Math.min(room-40,480),w=h*.7;
+        x.save();x.fillStyle='rgba(120,90,50,.05)';A.corners(x,MID-w/2,cy-h/2,MID+w/2,cy+h/2,16);x.fill();
+        x.strokeStyle=A.foil(x,MID-w/2,cy-h/2,MID+w/2,cy+h/2);x.lineWidth=1.8;x.stroke();
+        A.corners(x,MID-w/2+9,cy-h/2+9,MID+w/2-9,cy+h/2-9,16);x.lineWidth=.8;x.stroke();x.restore();
+        pen.text('専',MID,cy+42,{size:118,face:BRUSH,align:'center',color:'rgba(164,124,66,.34)',quiet:true});
+      }
+      let y=top+room+40+size*.4;
+      pen.lines(small,MID,y,Object.assign({},o,{size,align:'center'}),lead);y+=(small.length-1)*lead+30;
+      A.rule(x,MID,y,170,'#a47c42');
+      pen.lines(note,MID,y+38,{size:20.5,italic:true,align:'center',color:SOFT},27);
+      const facts=[['Subject',subject],['Score',score]].filter(([,value])=>value);
+      facts.forEach(([label,value],index)=>{const cx=facts.length>1?MID+(index?170:-116):MID,v={size:25,weight:700};pen.text(label,cx,y+36,{size:17.5,align:'center',color:SOFT});pen.text(value,cx,y+64,Object.assign({},v,{size:pen.fit(value,index?200:360,v,15),align:'center',color:index?RED:INK}))});
+    }};
+  }
+  /* everything earned and done, over as many pages as it needs; joined: a short second
+     list follows on the last page of the first one instead of starting a new page */
+  function registers(lists,joined){
+    const amount=list=>list.rows.length+' '+list.unit+(list.rows.length===1?'':'s'),tall=list=>58+list.rows.reduce((sum,item)=>sum+item.high,list.rows.length?0:36);
+    const block=(pen,list,y)=>{
+      caption(pen,list.title,y);if(list.rows.length)pen.text(amount(list),X1,y,{size:17.5,italic:true,align:'right',color:SOFT});
+      y+=12;pen.hair(X0,X1,y,'rgba(112,22,41,.5)',1.2);
+      if(!list.rows.length)pen.text(list.none,X0,y+30,{size:19.5,italic:true,color:SOFT});
+      list.rows.forEach(item=>{item.draw(pen,y);y+=item.high});
+    };
+    if(joined&&lists.reduce((sum,list)=>sum+tall(list),190)<=H-90){
+      const title=lists.map(list=>list.title).join(' and ');
+      return[{name:title,section:title,draw:pen=>{heading(pen,title,'All semesters');let y=232;lists.forEach(list=>{block(pen,list,y);y+=tall(list)})}}];
+    }
+    const pages=[];let foot=0;
+    lists.forEach(list=>{
+      const {title,rows}=list;let index=0;
+      if(joined&&pages.length&&foot+50+tall(list)-46<=H-90){
+        const page=pages[pages.length-1],before=page.draw,at=foot+50;
+        page.name+=' and '+title;page.also=title;page.draw=pen=>{before(pen);block(pen,list,at)};
+        foot=at+tall(list)-46;return;
+      }
+      if(!rows.length){pages.push({name:title,section:title,draw:pen=>{heading(pen,title,'All semesters');pen.text(list.none,MID,236,{size:20.5,italic:true,align:'center',color:SOFT})}});foot=260;return}
+      while(index<rows.length){
+        const first=!index,mine=[];let y=204;
+        while(index<rows.length&&(y+rows[index].high<=H-74||!mine.length)){mine.push([rows[index],y]);y+=rows[index].high;index++}
+        foot=y;
+        pages.push({name:title,section:title,draw:pen=>{
+          heading(pen,title,first?amount(list)+' in all':'continued');
+          pen.hair(X0,X1,204,'rgba(112,22,41,.5)',1.2);
+          mine.forEach(([item,at])=>item.draw(pen,at));
+        }});
+      }
+    });
+    return pages;
+  }
+  const last=()=>({name:'End',section:'',plain:true,draw:()=>{}});
+
+  /* ---------- the book, and one semester of it ---------- */
+  const houseOf=student=>letterHouse(student)||'–';
+  const pagesOf=(model,item,art,sign,options)=>{const n=numberOf(item.semesterTitle||item.sheetName);return semester(item,sign(n),Object.assign({size:subjectSize(scratch(),model.semesterRecords)},options))};
+  /* one semester to show: the profile as it was then, and that semester */
+  function single(payload,model,item,art,sign){
+    const student=payload.student||{},issued=payload.generatedDateLatin||'';
+    return[identity(student,art,[['Gakusei ID',known(student.nomorId)||'–'],['House',houseOf(student)],['Year',yearOf(item.nenseiLabel)||'–'],['Semester',termOf(item.semesterTitle||item.sheetName)||'–']],issued)].concat(pagesOf(model,item,art,sign,{}));
+  }
+  /* every page in reading order; the first one lies inside the cover */
+  function whole(payload,model,art,sign,closing){
+    const student=payload.student||{},graduated=Boolean(student.isGraduated),issued=payload.generatedDateLatin||'',pen=scratch();
+    const facts=[['Gakusei ID',known(student.nomorId)],['House',houseOf(student)]].concat(graduated?[['Enrolled',known(student.enrollmentDate)],['Graduated',known(student.graduationDate)]]:[['Year',yearOf(student.tingkatKelas)]],[['Date of birth',known(student.tanggalLahir)]]).filter(([,value])=>value);
+    const pages=[identity(student,art,facts,issued)];
+    model.semesterRecords.forEach(item=>pages.push(...pagesOf(model,item,art,sign,{section:'Semesters'})));
+    pages.push(devoted(model.devotedRecord,art,graduated),...summary(model,student,closing,subjectSize(pen,model.semesterRecords)));
+    const when=Math.max(84,...model.contributionRows.map(item=>Math.max(pen.width(yearsOf(item),{size:19}),pen.width(termsOf(item),{size:16.5}))+16)),lists=[
+      {title:'Achievements',unit:'achievement',none:'No achievement is recorded.',rows:model.achievementRows.map(item=>award(pen,item,when))},
+      {title:'Contributions',unit:'contribution',none:'No contribution is recorded.',rows:model.contributionRows.map(item=>service(pen,item,when))}
+    ];
+    /* on one page, unless that would leave the last page of the book empty */
+    const one=registers(lists,true),two=registers(lists,false);
+    pages.push(...((pages.length+one.length)%2&&(pages.length+two.length)%2===0?two:one));
+    return pages;
+  }
+
+  /* ---------- covers ---------- */
+  function hide(x,w,h,seed){
+    const [light,dark]=LEATHER;
+    let g=x.createLinearGradient(0,0,w,h);g.addColorStop(0,light);g.addColorStop(1,dark);
+    x.fillStyle=g;x.fillRect(0,0,w,h);
+    x.save();x.translate(-seed*37,-seed*53);x.fillStyle=A.tiled(x,A.grain(),.5);x.globalAlpha=.6;x.fillRect(seed*37,seed*53,w,h);x.restore();
+    g=x.createRadialGradient(w*.36,h*.2,20,w*.42,h*.3,h*.95);
+    g.addColorStop(0,'rgba(255,240,222,.15)');g.addColorStop(.5,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.42)');
+    x.fillStyle=g;x.fillRect(0,0,w,h);
+  }
+  function edges(x,w,h,spine){
+    x.save();x.lineWidth=2;
+    x.strokeStyle='rgba(255,236,214,.16)';x.beginPath();x.moveTo(0,1);x.lineTo(w,1);x.stroke();
+    x.strokeStyle='rgba(0,0,0,.45)';x.beginPath();x.moveTo(0,h-1);x.lineTo(w,h-1);x.stroke();
+    /* the joint where the board folds */
+    const at=spine==='left'?0:w,sign=spine==='left'?1:-1,g=x.createLinearGradient(at,0,at+sign*46,0);
+    [[0,'rgba(0,0,0,.5)'],[.28,'rgba(0,0,0,.12)'],[.42,'rgba(255,230,210,.08)'],[.6,'rgba(0,0,0,.4)'],[.78,'rgba(255,230,210,.10)'],[1,'rgba(0,0,0,0)']].forEach(([p,c])=>g.addColorStop(p,c));
+    x.fillStyle=g;x.fillRect(0,0,w,h);x.restore();
+  }
+  /* gold tooling: a double line, and wave fans growing out of the corners */
+  function tooling(x,x0,y0,x1,y1){
+    const gold=A.foil(x,x0,y0,x1,y1);
+    const sunk=draw=>{x.save();x.translate(0,-1.2);x.strokeStyle='rgba(0,0,0,.55)';draw();x.restore();x.save();x.translate(0,1.2);x.strokeStyle='rgba(255,238,212,.12)';draw();x.restore();x.strokeStyle=gold;draw()};
+    x.save();
+    x.lineWidth=3;sunk(()=>{A.corners(x,x0,y0,x1,y1,24);x.stroke()});
+    x.lineWidth=1.1;sunk(()=>{A.corners(x,x0+9,y0+9,x1-9,y1-9,24);x.stroke()});
+    x.beginPath();x.rect(x0+9,y0+9,x1-x0-18,y1-y0-18);x.clip();
+    [[x0,y0],[x1,y0],[x0,y1],[x1,y1]].forEach(([cx,cy])=>[52,66,80,94].forEach((r,i)=>{x.lineWidth=i===3?1.9:1.1;sunk(()=>{x.beginPath();x.arc(cx,cy,r,0,7);x.stroke()})}));
+    x.restore();
+  }
+  function wavesOn(x,w,h,x0,y0,x1,y1,alpha){
+    const layer=A.canvas(w,h),q=layer.getContext('2d');
+    q.fillStyle=A.tiled(q,A.waves(),.72);q.fillRect(x0,y0,x1-x0,y1-y0);
+    const fade=q.createLinearGradient(0,y0,0,y1);fade.addColorStop(0,'rgba(0,0,0,0)');fade.addColorStop(.45,'rgba(0,0,0,.25)');fade.addColorStop(1,'rgba(0,0,0,1)');
+    q.globalCompositeOperation='destination-in';q.fillStyle=fade;q.fillRect(0,0,w,h);
+    x.save();x.globalAlpha=alpha;x.drawImage(layer,0,0,w,h);x.restore();
+  }
+  function front(pen,book){
+    const x=pen.x,{student,art}=book,x0=86,x1=BW-40,cx=(x0+x1)/2,y0=40,y1=BH-40;
+    hide(x,BW,BH,1);wavesOn(x,BW,BH,x0+9,y0+9,x1-9,y1-9,.5);tooling(x,x0,y0,x1,y1);
+    pen.text('Mahoutokoro Institute of Spirit and Magic',cx,172,{size:23,italic:true,align:'center',foil:true,quiet:true});
+    /* the school badge, set into the leather */
+    if(art.logo){x.save();x.shadowColor='rgba(0,0,0,.72)';x.shadowBlur=26*pen.k;x.shadowOffsetY=12*pen.k;picture(x,art.logo,cx,388,370,370);x.restore()}
+    const words=book.title.split(' '),half=words.length>2?[words.slice(0,-1).join(' '),words[words.length-1]]:words,max=x1-x0-90,o={size:60,face:TITLE,weight:500};
+    const size=Math.min(...half.map(line=>pen.fit(line,max,o,30)));
+    pen.text(book.kanji,cx+7,650,{size:35,face:BRUSH,track:14,align:'center',foil:true,quiet:true});
+    pen.lines(half,cx,728,Object.assign({},o,{size,align:'center',foil:true}),size*1.12);
+    let y=728+size*1.12+42;
+    x.save();x.shadowColor='rgba(0,0,0,.6)';x.shadowOffsetY=-1.2*pen.k;A.rule(x,cx,y,150,A.foil(x,cx-150,y-20,cx+150,y+20));x.restore();
+    const name=known(student.namaLatin)||'',n={size:29,face:TITLE,weight:500},ns=pen.fit(name,max,n,18);
+    pen.text(name,cx,y+56,Object.assign({},n,{size:ns,align:'center',foil:true}));
+    if(book.under)pen.text(book.under,cx,y+88,{size:22,italic:true,align:'center',foil:true});
+    edges(x,BW,BH,'left');
+  }
+  function back(pen,book){
+    const x=pen.x,x0=40,x1=BW-86,y0=40,y1=BH-40;
+    hide(x,BW,BH,5);wavesOn(x,BW,BH,x0+9,y0+9,x1-9,y1-9,.5);tooling(x,x0,y0,x1,y1);
+    press(x,book.art.emblem,(x0+x1)/2,BH/2,470,.8);
+    edges(x,BW,BH,'right');
+  }
+  /* the inside of a cover: turned-in leather with a page pasted on */
+  function lining(x,side){
+    hide(x,BW,BH,side==='L'?3:7);
+    x.save();x.strokeStyle=A.foil(x,0,0,BW,BH);x.lineWidth=1.3;x.strokeRect(side==='L'?5:-4,5,BW-1,BH-10);x.restore();
+    x.save();x.shadowColor='rgba(0,0,0,.6)';x.shadowBlur=5;x.fillStyle='#e9dfc9';x.fillRect(side==='L'?OVER:0,OVER,W,H);x.restore();
+  }
+  return{W,H,BW,BH,OVER,Pen,LEATHER,gilt,paper,card,folio,single,whole,last,front,back,lining,numberOf};
+})();
+
+/* ---------- the book on screen ---------- */
+const BookView=(()=>{
+  const P=BookPages,A=BookArt,{W,H,BW,BH,OVER}=P,SHEET_W=1754,SHEET_H=1240,SHUT_W=1000,SHUT_H=1414;
+  const calm=window.matchMedia('(prefers-reduced-motion: reduce)');
+  let book=null,view=null;
+
+  /* ---------- faces ----------
+     Face 0 is the front cover, 1 to N the pages, N+1 the back cover. Leaf k
+     carries face 2k in front and 2k+1 behind; the first and the last leaf are
+     the boards. "turned" is the number of leaves lying on the left. */
+  const count=()=>book.pages.length,leaves=()=>count()/2+1;
+  const isBoard=face=>face<=1||face>=count();
+  function paintPage(x,k,face,log,ox,oy,pages){
+    const page=(pages||book.pages)[face-1],side=face%2?'L':'R',pen=new P.Pen(x,log);
+    pen.k=k;
+    x.imageSmoothingQuality='high';x.drawImage(P.paper(side),0,0,W,H);
+    const from=log?log.length:0;
+    page.draw(pen,side);
+    if(!page.plain)P.folio(pen,face);
+    if(log)for(let i=from;i<log.length;i++){log[i].x+=ox;log[i].y+=oy}
+  }
+  /* one face, painted at k pixels per unit */
+  function paintFace(face,k){
+    const board=isBoard(face),w=board?BW:W,h=board?BH:H,c=A.canvas(w*k,h*k),x=c.getContext('2d'),pen=new P.Pen(x);
+    x.scale(k,k);pen.k=k;
+    if(face===0)P.front(pen,book);
+    else if(face===count()+1)P.back(pen,book);
+    else if(board){const left=face===1;P.lining(x,left?'L':'R');x.translate(left?OVER:0,OVER);paintPage(x,k,face,null,0,0)}
+    else paintPage(x,k,face,null,0,0);
+    return c;
+  }
+
+  /* ---------- export ----------
+     The whole book: the closed book standing upright, one landscape sheet for
+     every opening, and last the closed book seen from behind. */
+  const openings=()=>count()/2,sheets=()=>openings()+2,isShut=index=>index===0||index===openings()+1,sizeOf=index=>isShut(index)?[SHUT_W,SHUT_H]:[SHEET_W,SHEET_H];
+  /* a drawing at k pixels per unit; what it writes is kept in the log at its place */
+  function board(w,h,k){const c=A.canvas(w*k,h*k),x=c.getContext('2d');x.scale(k,k);table(x,w,h);return[c,x]}
+  /* the closed book: the board, the block of pages and the other board a little below */
+  function shut(x,k,front,log,left,top,under){
+    const pen=new P.Pen(x,log);pen.k=k;
+    x.save();x.shadowColor='rgba(0,0,0,.72)';x.shadowBlur=50*k;x.shadowOffsetY=24*k;x.fillStyle=P.LEATHER[1];x.fillRect(left+(front?5:-5),top+8,BW,BH);x.restore();
+    x.fillStyle=P.gilt(x,left,0,left+BW,0);x.fillRect(left+(front?0:4),top+9,BW-4,BH-5);
+    const from=log?log.length:0;
+    x.save();x.translate(left,top);(front?P.front:P.back)(pen,Object.assign({},book,{under:under||''}));x.restore();
+    if(log)for(let i=from;i<log.length;i++){log[i].x+=left;log[i].y+=top}
+  }
+  function table(x,w,h){
+    x.fillStyle='#161011';x.fillRect(0,0,w,h);
+    const g=x.createRadialGradient(w/2,h*.44,60,w/2,h*.5,Math.max(w,h)*.64);g.addColorStop(0,'#5a4340');g.addColorStop(.62,'#33261f');g.addColorStop(1,'#171011');
+    x.fillStyle=g;x.fillRect(0,0,w,h);
+  }
+  function pile(x,side,number){
+    const sign=side==='L'?-1:1,step=Math.min(1.25,9/Math.max(1,number)),lines=Math.min(number,24);
+    for(let i=lines;i>0;i--){x.fillStyle=i%2?'#e9dec6':'#c8b796';x.fillRect(sign>0?W+(i-1)*step:-W-i*step,1.5,step+.3,H-3)}
+    if(lines){x.fillStyle='rgba(60,36,16,.35)';x.fillRect(sign>0?W-.4:-W-.4,0,.8,H)}
+  }
+  /* the book lying open, its spine at cx */
+  function opened(x,k,opening,pages,log,cx){
+    const top=(SHEET_H-BH)/2,most=pages.length/2;
+    x.save();x.shadowColor='rgba(0,0,0,.75)';x.shadowBlur=46*k;x.shadowOffsetY=22*k;x.fillStyle='#120b0c';
+    x.fillRect(cx-BW,top,BW*2,BH);x.restore();
+    [['L',opening*2-1,cx-BW],['R',opening*2,cx]].forEach(([side,face,left])=>{x.save();x.translate(left,top);P.lining(x,side);x.restore();
+      const number=side==='L'?opening-1:most-opening;x.save();x.translate(cx,top+OVER);pile(x,side,number);x.restore();
+      const px=side==='L'?cx-W:cx,py=top+OVER;x.save();x.translate(px,py);x.beginPath();x.rect(0,0,W,H);x.clip();paintPage(x,k,face,log,px,py,pages);x.restore()});
+    x.fillStyle='rgba(36,16,8,.55)';x.fillRect(cx-.8,top,1.6,BH);
+  }
+  function sheet(index,k,log){
+    const [c,x]=board(...sizeOf(index),k);
+    if(isShut(index))shut(x,k,index===0,log,(SHUT_W-BW)/2,(SHUT_H-BH)/2-6);
+    else opened(x,k,index,book.pages,log,SHEET_W/2);
+    return c;
+  }
+  /* one semester in one landscape picture: the closed book, and beside it the
+     profile with that semester (a very full semester adds a second opening) */
+  const EDGE=64,ROOM=58;
+  function poster(number,k,log){
+    const own=book.singles[number],most=own.pages.length/2,wide=EDGE*2+BW+most*(ROOM+BW*2),most_k=Math.min(k,Math.sqrt(16e6/(wide*SHEET_H))),[c,x]=board(wide,SHEET_H,most_k);
+    shut(x,most_k,true,log,EDGE,(SHEET_H-BH)/2,own.term);
+    for(let step=0;step<most;step++)opened(x,most_k,step+1,own.pages,log,EDGE+BW+(step+1)*ROOM+(step*2+1)*BW);
+    return c;
+  }
+  /* the sheets of a PDF: the whole book, or the cover, the profile and one semester */
+  function sheetsOf(which){
+    if(which==='book')return Array.from({length:sheets()},(_,index)=>({size:sizeOf(index),draw:(k,log)=>sheet(index,k,log)}));
+    const own=book.singles[which],list=[{size:[SHUT_W,SHUT_H],draw:(k,log)=>{const [c,x]=board(SHUT_W,SHUT_H,k);shut(x,k,true,log,(SHUT_W-BW)/2,(SHUT_H-BH)/2-6,own.term);return c}}];
+    for(let step=1;step<=own.pages.length/2;step++)list.push({size:[SHEET_W,SHEET_H],draw:(k,log)=>{const [c,x]=board(SHEET_W,SHEET_H,k);opened(x,k,step,own.pages,log,SHEET_W/2);return c}});
+    return list;
+  }
+  const semesters=()=>book.singles.map(({term,year})=>({term,year}));
+  /* the semester on screen, otherwise the latest one */
+  function nowSemester(){
+    const t=view?view.turned:0,seen=t>0&&t<leaves()?(single()?[t*2-(view.side==='L'?1:0)]:[t*2,t*2-1]):[];
+    for(const face of seen){const at=book.singles.findIndex(item=>item.record===book.pages[face-1].record);if(at>=0)return at}
+    return book.singles.length-1;
+  }
+
+  /* ---------- sound: made here, no files ---------- */
+  const Sound=(()=>{
+    const KEY='mahoutokoro-book-sound';
+    let on=true,audio=null;const kept=new Map();
+    try{on=localStorage.getItem(KEY)!=='off'}catch(error){}
+    /* dry rustle, small crackles and the leaf coming to rest; boards are lower and heavier */
+    function make(rate,kind,seed){
+      const r=A.dice(seed),long=kind==='cover'?1.15:.86,n=Math.floor(rate*long),out=new Float32Array(n),board=kind==='cover';
+      let low=0,low2=0,mid=0,flutter=.6,aim=.6,crack=0,body=0,thump=0,dull=0;
+      const land=board?.80:.60;
+      for(let i=0;i<n;i++){
+        const t=i/rate,white=r()*2-1;
+        if(i%Math.floor(rate/38)===0)aim=.3+r()*.7;
+        flutter+=(aim-flutter)*.0035;
+        const sweep=Math.exp(-(((t-.17)/.085)**2))*.85+Math.exp(-(((t-.40)/.11)**2))*.5+Math.exp(-(((t-land)/.030)**2))*.55;
+        const open=(.17+.27*Math.min(1,t/.19)*(1-Math.min(1,Math.max(0,t-.28)/.5)))*(board?.62:1);
+        low+=(white-low)*open;low2+=(low-low2)*open;mid+=(low2-mid)*(board?.02:.05);
+        if(!board&&r()<sweep*.009)crack=(r()*2-1)*(.4+r()*.6);
+        crack*=.86;
+        const air=(low2-mid)*(sweep+(board?Math.exp(-(((t-.60)/.14)**2))*.6:0))*flutter;
+        const hit=Math.max(0,t-land),knock=hit>0?Math.exp(-hit*(board?26:46)):0;
+        body+=(white-body)*(board?.028:.075);dull+=(body-dull)*.5;
+        thump=dull*knock*(board?4.2:1.7)*Math.min(1,hit*420);
+        out[i]=air*(board?.95:1.25)+crack*.11+thump;
+      }
+      let peak=0;for(let i=0;i<n;i++)peak=Math.max(peak,Math.abs(out[i]));
+      const gain=(board?.62:.5)/(peak||1),tail=Math.floor(rate*.05);
+      for(let i=0;i<n;i++)out[i]*=gain*Math.min(1,(n-i)/tail)*Math.min(1,i/60);
+      return out;
+    }
+    function wake(){
+      const Audio=window.AudioContext||window.webkitAudioContext;
+      if(!Audio)return null;
+      if(!audio){try{audio=new Audio()}catch(error){return null}}
+      if(audio.state!=='running')audio.resume().catch(()=>{});
+      return audio;
+    }
+    function play(kind,speed){
+      if(!on)return;
+      try{
+        if(!wake())return;
+        /* phones only allow sound after a touch has ended; a late sound would be a wrong one */
+        if(audio.state!=='running'){const asked=performance.now();audio.resume().then(()=>{if(performance.now()-asked<140)play(kind,speed)}).catch(()=>{});return}
+        const key=kind+(kind==='cover'?Math.floor(Math.random()*2):Math.floor(Math.random()*4));
+        if(!kept.has(key)){const data=make(audio.sampleRate,kind,key.charCodeAt(0)*31+key.charCodeAt(key.length-1)*7),buffer=audio.createBuffer(1,data.length,audio.sampleRate);buffer.getChannelData(0).set(data);kept.set(key,buffer)}
+        const source=audio.createBufferSource(),gain=audio.createGain();
+        source.buffer=kept.get(key);source.playbackRate.value=(speed||1)*(.95+Math.random()*.1);gain.gain.value=.55;
+        source.connect(gain);gain.connect(audio.destination);source.start();
+      }catch(error){}
+    }
+    return{play,wake:()=>{if(on)wake()},isOn:()=>on,make,toggle(){on=!on;try{localStorage.setItem(KEY,on?'on':'off')}catch(error){}if(on)play('page');return on}};
+  })();
+
+  /* ---------- drawing the scene ---------- */
+  const faces=new Map();
+  let shadowSprite=null;
+  const quality=()=>Math.min(view.phone?2.2:2.6,Math.max(.8,Math.ceil(view.scale*view.dpr*1.04*5)/5));
+  function face(index,k){
+    const kept=faces.get(index);
+    if(kept&&(kept.k===k||!k)){kept.at=view.clock++;return kept}
+    const made={canvas:paintFace(index,k||quality()),k:k||quality(),at:view.clock++};
+    faces.set(index,made);
+    return made;
+  }
+  function trim(keep){
+    const most=view.phone?7:11,list=Array.from(faces.entries()).filter(([index])=>!keep.includes(index)).sort((a,b)=>a[1].at-b[1].at);
+    while(faces.size>most&&list.length){const [index,item]=list.shift();item.canvas.width=item.canvas.height=1;faces.delete(index)}
+  }
+  function linings(side){
+    const key='lining'+side;
+    if(!view.linings[key]){const c=A.canvas(BW,BH);P.lining(c.getContext('2d'),side);view.linings[key]=c}
+    return view.linings[key];
+  }
+  function underBook(x,x0,x1,alpha){
+    if(!shadowSprite){
+      shadowSprite=A.canvas(256,256);const q=shadowSprite.getContext('2d');
+      q.shadowColor='rgba(0,0,0,1)';q.shadowBlur=30;q.shadowOffsetX=1000;q.fillStyle='#000';q.fillRect(48-1000,48,160,160);
+    }
+    const w=x1-x0,mx=w*48/160,my=BH*48/160;
+    x.save();x.globalAlpha=alpha;x.drawImage(shadowSprite,x0-mx,-OVER-my+26,w+mx*2,BH+my*2);x.restore();
+  }
+  /* what lies on one side; nothing when the index is outside the book */
+  function lay(x,side,index,number,k){
+    if(index<0||index>count()+1)return;
+    const left=side==='L',image=face(index,k).canvas;
+    if(index===0||index===count()+1){
+      /* closed: the block of pages and the other board show a little below */
+      const s=left?-1:1;
+      x.fillStyle=P.LEATHER[1];x.fillRect(left?-BW-5:5,-OVER+7,BW,BH);
+      x.fillStyle=P.gilt(x,left?-BW:0,0,left?0:BW,0);x.fillRect(left?-BW+4:0,-OVER+8,BW-4,BH-6);
+      x.drawImage(image,left?-BW:0,-OVER,BW,BH);
+      x.fillStyle='rgba(255,236,214,.10)';x.fillRect(left?-BW:BW-1.2,-OVER,1.2,BH);
+      return s;
+    }
+    if(isBoard(index)){x.drawImage(image,left?-BW:0,-OVER,BW,BH);if(number>0)pile(x,side,number);return}
+    x.drawImage(linings(side),left?-BW:0,-OVER,BW,BH);
+    pile(x,side,number);
+    x.drawImage(image,left?-W:0,0,W,H);
+  }
+
+  /* the turning leaf, as a curve seen from above: p from 0 (right) to 1 (left) */
+  let SLICES=160;
+  function curve(p,stiff,length){
+    const X=[0],Z=[0],T=[],ds=length/SLICES,wave=Math.sin(2*Math.PI*p),lift=p<.5?1.18*wave:.92*wave,belly=.34*Math.sin(Math.PI*p);
+    for(let i=0;i<SLICES;i++){
+      const s=(i+.5)/SLICES,angle=stiff?Math.PI*p:Math.min(Math.PI,Math.max(0,Math.PI*p+lift*(s-.40)*1.55+belly*Math.cos(Math.PI*s)));
+      T.push(angle);X.push(X[i]+Math.cos(angle)*ds);Z.push(Z[i]+Math.sin(angle)*ds);
+    }
+    return{X,Z,T};
+  }
+  const FAR=4000;
+  /* dev: from book units to whole pixels of the canvas, so that no two strips overlap */
+  function leaf(x,flight,dev){
+    /* strips of about two pixels: no steps along the upper edge */
+    SLICES=Math.min(260,Math.max(90,Math.ceil(W*dev.k/2.2)));
+    const p=flight.p,stiff=flight.stiff,length=stiff?BW:W,top=stiff?-OVER:0,high=stiff?BH:H,mid=H/2,{X,Z,T}=curve(p,stiff,length);
+    const px=[],pk=[];X.forEach((value,i)=>{const k=FAR/(FAR-Z[i]);pk.push(k);px.push(value*k)});
+    const tall=Math.max(...Z),right=Math.max(0,...X),left=Math.min(0,...X);
+    /* its shadow on the pages below */
+    const cast=(from,to,alpha)=>{if(Math.abs(to-from)<1)return;const g=x.createLinearGradient(from,0,to,0);g.addColorStop(0,'rgba(38,18,8,'+alpha+')');g.addColorStop(.35,'rgba(38,18,8,'+alpha*.5+')');g.addColorStop(1,'rgba(38,18,8,0)');x.fillStyle=g;x.fillRect(Math.min(from,to),0,Math.abs(to-from),H)};
+    const deep=Math.min(1,tall/420);
+    if(flight.hasRight){x.fillStyle='rgba(38,18,8,'+.20*deep+')';x.fillRect(0,0,Math.min(W,right),H);cast(Math.min(W,right),Math.min(W,right+tall*.42+16),.34*deep)}
+    if(flight.hasLeft&&left<0){x.fillStyle='rgba(38,18,8,'+.20*deep+')';x.fillRect(Math.max(-W,left),0,-Math.max(-W,left),H);cast(Math.max(-W,left),Math.max(-W,left-tall*.36-16),.32*deep)}
+    const order=T.map((_,i)=>i).sort((a,b)=>Z[a]+Z[a+1]-Z[b]-Z[b+1]),front=face(flight.front).canvas,behind=face(flight.back).canvas;
+    x.save();x.setTransform(1,0,0,1,0,0);
+    order.forEach(i=>{
+      const a=Math.round(dev.x(px[i])),b=Math.round(dev.x(px[i+1])),wide=Math.abs(b-a);
+      if(!wide)return;
+      const k=(pk[i]+pk[i+1])/2,y=dev.y((top-mid)*k+mid),h=high*k*dev.k,shows=b>a,image=shows?front:behind,part=image.width/SLICES,sx=shows?i*part:image.width-(i+1)*part,at=Math.min(a,b);
+      x.drawImage(image,sx,0,part,image.height,at,y,wide,h);
+      /* light from the upper left */
+      const angle=T[i],lit=shows?.94*Math.cos(angle)+.34*Math.sin(angle):-.94*Math.cos(angle)-.34*Math.sin(angle),shade=lit/.94;
+      if(shade<.995){x.fillStyle='rgba(34,18,10,'+Math.min(.62,(1-shade)*.52)+')';x.fillRect(at,y,wide,h)}
+      else if(shade>1.004){x.fillStyle='rgba(255,250,238,'+Math.min(.22,(shade-1)*.7)+')';x.fillRect(at,y,wide,h)}
+    });
+    x.restore();
+    /* the free edge */
+    const k=pk[SLICES],y=(top-mid)*k+mid,edge=px[SLICES],thick=stiff?9*Math.sin(Math.PI*p)*k:1;
+    if(stiff){x.fillStyle=P.LEATHER[0];x.fillRect(edge-(p<.5?0:thick),y,thick,high*k);x.fillStyle='rgba(255,230,205,.16)';x.fillRect(edge-(p<.5?0:thick),y,Math.max(.8,thick*.3),high*k)}
+    else{x.fillStyle='rgba(255,252,244,.8)';x.fillRect(edge-.5,y,1,high*k)}
+  }
+
+  function draw(){
+    if(!view)return;
+    const x=view.x,{cw,ch,dpr}=view,flight=view.flight,k=flight?0:quality(),scale=view.scale*(flight?1-(flight.stiff?.09:.035)*Math.sin(Math.PI*flight.p):1),ox=(cw/2-view.camera.x*scale)*dpr,oy=(ch/2-view.camera.y*scale)*dpr;
+    x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,view.canvas.width,view.canvas.height);
+    x.setTransform(scale*dpr,0,0,scale*dpr,ox,oy);
+    x.imageSmoothingEnabled=true;x.imageSmoothingQuality=flight?'medium':'high';
+    const all=leaves();
+    if(flight){
+      const first=flight.low===0,last=flight.high===all;
+      underBook(x,first?-BW*flight.p*flight.p:-BW,last?BW*(1-flight.p)*(1-flight.p):BW,.8);
+      if(!first)lay(x,'L',flight.low*2-1,flight.low-1);
+      if(!last)lay(x,'R',flight.high*2,all-flight.high-1);
+      flight.hasLeft=!first;flight.hasRight=!last;
+      leaf(x,flight,{k:scale*dpr,x:value=>value*scale*dpr+ox,y:value=>value*scale*dpr+oy});
+    }else{
+      const t=view.turned;
+      underBook(x,t===0?0:-BW,t===all?0:BW,.8);
+      if(t>0)lay(x,'L',t*2-1,t-1,k);
+      if(t<all)lay(x,'R',t*2,all-t-1,k);
+      if(t>0&&t<all){x.fillStyle='rgba(36,16,8,.5)';x.fillRect(-.8,-OVER,1.6,BH)}
+      trim([t*2-1,t*2]);
+      if(view.fade>0){x.setTransform(1,0,0,1,0,0);x.fillStyle='rgba(18,14,15,'+view.fade+')';x.fillRect(0,0,view.canvas.width,view.canvas.height)}
+    }
+  }
+  let frame=0;
+  const redraw=()=>{if(!frame&&view)frame=requestAnimationFrame(()=>{frame=0;draw()})};
+  /* the neighbours are painted while nobody waits, so that a leaf turns at once */
+  let idle=0;
+  function prepare(){
+    clearTimeout(idle);
+    if(!view||view.flight)return;
+    const t=view.turned,k=quality(),wanted=[t*2+1,t*2+2,t*2-2,t*2-3].filter(index=>index>=0&&index<=count()+1&&!(faces.get(index)&&faces.get(index).k===k));
+    if(!wanted.length)return;
+    idle=setTimeout(()=>{if(!view||view.flight||view.held)return;face(wanted[0],k);trim([t*2-1,t*2,t*2+1,t*2+2,t*2-2,t*2-3]);prepare()},60);
+  }
+
+  /* ---------- where we look ---------- */
+  const single=()=>view.single;
+  function rest(){
+    const all=leaves(),t=view.turned;
+    return t===0?BW/2:t===all?-BW/2:single()?(view.side==='L'?-1:1)*(BW/2+(view.phone?0:0)):0;
+  }
+  function measure(){
+    const box=view.stage.getBoundingClientRect(),cw=Math.max(200,box.width),ch=Math.max(200,box.height);
+    view.cw=cw;view.ch=ch;view.phone=PhoneApp.isPhone();view.dpr=Math.min(window.devicePixelRatio||1,view.phone?2.5:2);
+    const mx=view.phone?12:46,my=view.phone?16:34,two=Math.min(cw/(BW*2+mx*2),ch/(BH+my*2)),one=Math.min(cw/(BW+mx*2),ch/(BH+my*2));
+    view.single=two*W<330&&one>two*1.2;
+    view.fit=view.single?one:two;
+    const w=Math.round(cw*view.dpr),h=Math.round(ch*view.dpr);
+    if(view.canvas.width!==w||view.canvas.height!==h){view.canvas.width=w;view.canvas.height=h}
+    view.scale=view.fit*view.zoom;
+  }
+  function clampCamera(){
+    const home=rest();
+    if(view.zoom<=1.001){view.zoom=1;view.camera.x=home;view.camera.y=H/2;view.scale=view.fit;return}
+    const t=view.turned,all=leaves(),spanX=t===0||t===all||single()?BW/2:BW,seenX=view.cw/2/view.scale,seenY=view.ch/2/view.scale,rx=Math.max(0,spanX+24-seenX),ry=Math.max(0,BH/2+24-seenY);
+    view.camera.x=Math.min(home+rx,Math.max(home-rx,view.camera.x));view.camera.y=Math.min(H/2+ry,Math.max(H/2-ry,view.camera.y));
+  }
+  /* zoom around a point of the screen */
+  function zoomTo(value,sx,sy){
+    if(!view||view.flight)return;
+    const next=Math.min(view.phone?4:3,Math.max(1,value)),ux=(sx-view.cw/2)/view.scale+view.camera.x,uy=(sy-view.ch/2)/view.scale+view.camera.y;
+    view.zoom=next;view.scale=view.fit*next;
+    view.camera.x=ux-(sx-view.cw/2)/view.scale;view.camera.y=uy-(sy-view.ch/2)/view.scale;
+    clampCamera();bar();redraw();settle();
+  }
+  let settling=0;
+  /* sharp again once the fingers rest; meanwhile the picture that is there is stretched */
+  function settle(){clearTimeout(settling);view.held=true;settling=setTimeout(()=>{if(view){view.held=false;redraw();prepare()}},160)}
+
+  /* ---------- turning ---------- */
+  const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2,out=t=>1-Math.pow(1-t,3);
+  function run(ms,step,shape,done){
+    const token={},from=performance.now();
+    view.motion=token;
+    const tick=now=>{
+      if(!view||view.motion!==token)return;
+      const t=Math.min(1,Math.max(0,(now-from)/ms));
+      step(shape(t));draw();
+      if(t<1)requestAnimationFrame(tick);else{view.motion=null;done&&done()}
+    };
+    requestAnimationFrame(tick);
+  }
+  /* a leaf, or a whole bunch, between two states of the book */
+  function lift(from,to){
+    const low=Math.min(from,to),high=Math.max(from,to),all=leaves();
+    return{low,high,from,to,front:low*2,back:high*2-1,stiff:low===0||high===all,p:from<to?0:1};
+  }
+  const sideAfter=(from,to)=>to>from?'L':'R';
+  function follow(flight,start,end){const way=flight.from<flight.to?flight.p:1-flight.p;view.camera.x=start+(end-start)*way}
+  function fly(flight,then,quick){
+    const target=flight.to>flight.from?1:0,begin=flight.p,way=Math.abs(target-begin),startX=flight.startX,endX=flight.endX;
+    if(flight.sound!==true){Sound.play(flight.stiff?'cover':'page',quick?1.25:1);flight.sound=true}
+    run(Math.max(170,(flight.stiff?980:quick?430:760)*Math.sqrt(way)),e=>{flight.p=begin+(target-begin)*e;follow(flight,startX,endX)},begin===0||begin===1?ease:out,()=>{land(flight.to,flight.from);then&&then()});
+  }
+  function land(to,from){
+    view.flight=null;view.turned=to;view.side=sideAfter(from,to);view.camera.x=rest();view.camera.y=H/2;
+    bar();draw();prepare();
+  }
+  function begin(from,to){
+    const flight=lift(from,to);
+    clearTimeout(idle);
+    view.zoom=1;view.scale=view.fit;view.camera.y=H/2;
+    flight.startX=view.camera.x=rest();
+    const turned=view.turned,side=view.side;view.turned=to;view.side=sideAfter(from,to);flight.endX=rest();view.turned=turned;view.side=side;
+    const k=quality();[flight.front,flight.back,flight.low*2-1,flight.high*2].forEach(index=>{if(index>=0&&index<=count()+1&&!faces.has(index))face(index,k)});
+    view.flight=flight;
+    return flight;
+  }
+  function turnTo(to,then,quick){
+    if(!view||view.flight||view.motion||to===view.turned||to<0||to>leaves())return;
+    if(calm.matches){
+      run(120,e=>{view.fade=e},e=>e,()=>{const from=view.turned;view.turned=to;view.side=sideAfter(from,to);view.zoom=1;view.scale=view.fit;view.camera.x=rest();view.camera.y=H/2;Sound.play(to===0||from===0?'cover':'page');bar();run(140,e=>{view.fade=1-e},e=>e,()=>{view.fade=0;draw();prepare();then&&then()})});
+      return;
+    }
+    fly(begin(view.turned,to),then,quick);
+  }
+  /* on an upright phone the two pages of a spread come one after the other */
+  function slide(side){
+    const from=view.camera.x;view.side=side;view.zoom=1;view.scale=view.fit;const to=rest();view.camera.y=H/2;
+    bar();
+    if(calm.matches){view.camera.x=to;draw();return}
+    run(300,e=>{view.camera.x=from+(to-from)*e},out,()=>prepare());
+  }
+  function next(){
+    if(!view||view.flight||view.motion)return;
+    if(single()&&view.turned>0&&view.turned<leaves()&&view.side==='L')slide('R');
+    else if(view.turned<leaves())turnTo(view.turned+1);
+  }
+  function previous(){
+    if(!view||view.flight||view.motion)return;
+    if(single()&&view.turned>0&&view.turned<leaves()&&view.side==='R')slide('L');
+    else if(view.turned>0)turnTo(view.turned-1);
+  }
+  /* to the page with this number, opening the cover first when it is closed */
+  function goTo(number){
+    const to=number<=0?0:number>count()?leaves():Math.ceil(number/2),side=number%2?'L':'R',all=leaves();
+    const arrive=()=>{if(view&&single()&&view.turned===to&&to>0&&to<all&&view.side!==side)slide(side)};
+    if(!view||to===view.turned){arrive();return}
+    if(view.turned===0&&to>1)turnTo(1,()=>turnTo(to,arrive,true),true);
+    else if(view.turned===all&&to<all-1)turnTo(all-1,()=>turnTo(to,arrive,true),true);
+    else if(to===0&&view.turned>1)turnTo(1,()=>turnTo(0),true);
+    else if(to===all&&view.turned<all-1)turnTo(all-1,()=>turnTo(all),true);
+    else turnTo(to,arrive);
+  }
+
+  /* ---------- the bar below ---------- */
+  function where(){
+    const t=view.turned,all=leaves(),total=count();
+    if(t===0)return'Cover';
+    if(t===all)return'Back cover';
+    return single()?'Page '+(t*2-(view.side==='L'?1:0))+' of '+total:'Pages '+(t*2-1)+'–'+t*2+' of '+total;
+  }
+  function chapters(){
+    const list=[['Cover',0]];
+    book.pages.forEach((page,index)=>{if(page.section&&list[list.length-1][0]!==page.section)list.push([page.section,index+1]);if(page.also)list.push([page.also,index+1])});
+    return list;
+  }
+  function bar(){
+    if(!view)return;
+    /* told once, and only where it does not lie on the book */
+    if(view.hint&&(view.turned>0||view.zoom>1.001||view.phone&&(view.ch-BH*view.fit)/2<36))view.hint.classList.add('is-gone');
+    const t=view.turned,all=leaves(),seen=t===0?0:t===all?count()+1:single()?t*2-(view.side==='L'?1:0):t*2-1,list=chapters();
+    view.label.textContent=where();
+    let now=0;list.forEach(([,number],index)=>{if(number<=seen+(single()||t===0||t===all?0:1))now=index});
+    view.select.value=String(list[now][1]);
+    view.prev.disabled=t===0;view.next.disabled=t===all;
+    view.out.disabled=view.zoom<=1.001;view.into.disabled=view.zoom>=(view.phone?4:3)-.001;
+    view.sound.setAttribute('aria-pressed',String(Sound.isOn()));view.sound.setAttribute('aria-label',Sound.isOn()?'Turn page sound off':'Turn page sound on');
+    /* the same words for screen readers */
+    const log=[],pen=new P.Pen(A.canvas(4,4).getContext('2d'),log);pen.k=1;
+    if(t===0)log.push({t:book.title+', '+(decreeKnown(book.student.namaLatin)||'')});
+    else(t===all?[]:single()?[seen]:[t*2-1,t*2]).forEach(number=>book.pages[number-1].draw(pen));
+    view.words.textContent=log.map(item=>item.t).join(', ');
+    view.stage.classList.toggle('is-zoomed',view.zoom>1.001);
+  }
+
+  /* ---------- hands ---------- */
+  function hands(){
+    const stage=view.stage,points=new Map();let start=null,gap=0,tap=0,tapAt=0;
+    const spot=event=>{const box=stage.getBoundingClientRect();return[event.clientX-box.left,event.clientY-box.top]};
+    const spread=()=>{const [a,b]=Array.from(points.values());return Math.hypot(a[0]-b[0],a[1]-b[1])||1};
+    stage.addEventListener('pointerdown',event=>{
+      if(event.button)return;
+      const at=spot(event);points.set(event.pointerId,at);
+      try{stage.setPointerCapture(event.pointerId)}catch(error){}
+      if(points.size===2){if(start&&start.flight)drop(true);gap=spread();start=null;return}
+      if(points.size===1&&!view.flight&&!view.motion)start={x:at[0],y:at[1],lastX:at[0],lastY:at[1],time:event.timeStamp,moved:false,flight:null,speed:0,at:event.timeStamp,touch:event.pointerType!=='mouse'};
+    });
+    stage.addEventListener('pointermove',event=>{
+      if(!points.has(event.pointerId))return;
+      const at=spot(event);points.set(event.pointerId,at);
+      if(points.size===2){const now=spread(),[a,b]=Array.from(points.values());zoomTo(view.zoom*now/gap,(a[0]+b[0])/2,(a[1]+b[1])/2);gap=now;return}
+      if(!start)return;
+      const dx=at[0]-start.x,dy=at[1]-start.y,dt=Math.max(1,event.timeStamp-start.at);
+      start.speed=start.speed*.6+(at[0]-start.lastX)/dt*.4;start.at=event.timeStamp;
+      if(view.zoom>1.001){
+        if(Math.hypot(dx,dy)>4)start.moved=true;
+        view.camera.x-=(at[0]-start.lastX)/view.scale;view.camera.y-=(at[1]-start.lastY)/view.scale;clampCamera();redraw();
+      }else if(!start.moved&&Math.hypot(dx,dy)>7)drag(dx,dy);
+      if(start.flight)hold(at[0],dx);
+      else if(start.slide)view.camera.x=start.home-Math.max(-1,Math.min(1,dx/view.cw*1.05))*BW,redraw();
+      start.lastX=at[0];start.lastY=at[1];
+    });
+    function drag(dx){
+      start.moved=true;
+      const forward=dx<0,all=leaves(),t=view.turned,middle=single()&&t>0&&t<all;
+      if(calm.matches){start.jump=forward?'next':'previous';return}
+      if(middle&&(forward?view.side==='L':view.side==='R')){start.slide=forward?'R':'L';start.home=view.camera.x;return}
+      if(forward?t>=all:t<=0)return;
+      start.flight=begin(t,forward?t+1:t-1);start.forward=forward;
+      const unit=Math.max(-.98,Math.min(.98,((start.x-view.cw/2)/view.scale+view.camera.x)/(start.flight.stiff?BW:W)));
+      start.grip=Math.acos(unit)/Math.PI;
+    }
+    function hold(x,dx){
+      const flight=start.flight;let p;
+      if(single()||flight.stiff&&(flight.low===0||flight.high===leaves()))p=Math.min(1,Math.max(0,Math.abs(dx)/(Math.min(view.cw,BW*view.scale*1.6)*.95)))*((start.forward?dx<0:dx>0)?1:0),p=start.forward?p:1-p;
+      else{
+        const now=Math.acos(Math.max(-1,Math.min(1,((x-view.cw/2)/view.scale+view.camera.x)/W)))/Math.PI;
+        p=start.forward?(now-start.grip)/Math.max(.05,1-start.grip):now/Math.max(.05,start.grip);
+      }
+      flight.p=Math.min(1,Math.max(0,p));
+      if(!flight.sound&&(start.forward?flight.p:1-flight.p)>.14){flight.sound=true;Sound.play(flight.stiff?'cover':'page')}
+      follow(flight,flight.startX,flight.endX);redraw();
+    }
+    /* let go: on to the other side, or back */
+    function drop(back){
+      const flight=start.flight,done=start.forward?flight.p:1-flight.p,quick=start.forward?start.speed<-.35:start.speed>.35;
+      start.flight=null;
+      if(!back&&(done>.42||quick&&done>.04)){fly(flight);return}
+      const from=flight.p,home=start.forward?0:1;
+      run(Math.max(140,420*Math.abs(home-from)),e=>{flight.p=from+(home-from)*e;follow(flight,flight.startX,flight.endX)},out,()=>{view.flight=null;view.camera.x=rest();draw();prepare()});
+    }
+    const release=event=>{
+      if(!points.delete(event.pointerId))return;
+      if(points.size){gap=points.size===2?spread():0;return}
+      const mine=start;
+      if(!mine)return;
+      if(mine.flight){drop(event.type==='pointercancel');start=null;return}
+      start=null;
+      if(mine.slide){
+        const far=Math.abs(mine.lastX-mine.x)/view.cw,quick=mine.slide==='R'?mine.speed<-.3:mine.speed>.3;
+        slide(event.type!=='pointercancel'&&(far>.28||quick)?mine.slide:view.side);return;
+      }
+      if(mine.jump){mine.jump==='next'?next():previous();return}
+      if(event.type==='pointercancel'||mine.moved)return;
+      /* a tap: the right half turns on, the left half back; twice zooms */
+      const turn=()=>{if(view&&view.zoom<=1.001)(mine.x>=view.cw/2?next:previous)()};
+      if(!mine.touch){turn();return}
+      if(tap&&event.timeStamp-tapAt<300){clearTimeout(tap);tap=0;const target=view.zoom>1.001?1:view.phone?2.2:1.8;glide(target,mine.x,mine.y);return}
+      tapAt=event.timeStamp;tap=setTimeout(()=>{tap=0;turn()},240);
+    };
+    ['pointerup','pointercancel'].forEach(name=>stage.addEventListener(name,release));
+    ['pointerup','touchend'].forEach(name=>stage.addEventListener(name,()=>Sound.wake()));
+    stage.addEventListener('wheel',event=>{event.preventDefault();const [x,y]=spot(event);zoomTo(view.zoom*Math.exp(-event.deltaY*(event.ctrlKey?.01:.0016)),x,y)},{passive:false});
+    stage.addEventListener('keydown',event=>{
+      const act={ArrowRight:next,PageDown:next,' ':next,ArrowLeft:previous,PageUp:previous,Home:()=>goTo(0),End:()=>goTo(count()+1),'+':()=>glide(view.zoom*1.4),'=':()=>glide(view.zoom*1.4),'-':()=>glide(view.zoom/1.4)}[event.key];
+      if(!act)return;
+      event.preventDefault();act();
+    });
+  }
+  function glide(value,sx,sy){
+    if(!view||view.flight||view.motion)return;
+    const from=view.zoom,to=Math.min(view.phone?4:3,Math.max(1,value)),x=sx==null?view.cw/2:sx,y=sy==null?view.ch/2:sy;
+    if(calm.matches){zoomTo(to,x,y);return}
+    run(240,e=>zoomTo(from+(to-from)*e,x,y),out,()=>{zoomTo(to,x,y)});
+  }
+
+  /* ---------- opening and closing ---------- */
+  function open(made){
+    close();
+    book=made;
+    const root=$('bookView'),stage=root.querySelector('.bvStage'),canvas=stage.querySelector('canvas'),fresh=stage.cloneNode(true);
+    /* a fresh stage has no listeners of the last book */
+    stage.replaceWith(fresh);
+    view={root,stage:fresh,canvas:fresh.querySelector('canvas'),x:null,turned:0,side:'R',zoom:1,scale:1,fit:1,camera:{x:BW/2,y:H/2},clock:0,flight:null,motion:null,fade:0,linings:{},
+      label:$('bvWhere'),select:$('bvGo'),prev:$('bvPrev'),next:$('bvNext'),out:$('bvOut'),into:$('bvIn'),sound:$('bvSound'),words:$('bvWords')};
+    view.x=view.canvas.getContext('2d');
+    fresh.setAttribute('aria-label',book.title+' of '+(decreeKnown(book.student.namaLatin)||'the student')+'. A book: arrow keys turn the pages.');
+    view.select.innerHTML=chapters().map(([name,number])=>'<option value="'+number+'">'+escapeHtml(name)+'</option>').join('');
+    view.select.onchange=()=>goTo(Number(view.select.value));
+    view.prev.onclick=previous;view.next.onclick=next;view.out.onclick=()=>glide(view.zoom/1.5);view.into.onclick=()=>glide(view.zoom*1.5);view.sound.onclick=()=>{Sound.toggle();bar()};
+    root.hidden=false;root.classList.remove('is-keys');
+    view.hint=$('bvHint');view.hint.classList.remove('is-gone');view.hint.textContent=window.matchMedia('(pointer: coarse)').matches?'Swipe to turn the page, double-tap to zoom':'Drag or click a page to turn it, scroll to zoom';
+    root.onkeydown=event=>{if(event.key==='Tab'||/^Arrow/.test(event.key))root.classList.add('is-keys')};
+    hands();
+    const fitAgain=()=>{if(!view)return;const was=view.single;measure();if(view.flight){view.flight=null;view.motion=null}if(was!==view.single)view.zoom=1;view.scale=view.fit*view.zoom;clampCamera();bar();draw();prepare()};
+    if(window.ResizeObserver){view.watch=new ResizeObserver(()=>{const box=view&&view.stage.getBoundingClientRect();if(box&&box.width&&(Math.abs(box.width-view.cw)>1||Math.abs(box.height-view.ch)>1))fitAgain()});view.watch.observe(fresh)}
+    measure();clampCamera();bar();draw();prepare();
+    fresh.focus({preventScroll:true});
+  }
+  function close(){
+    BookPick.close();
+    clearTimeout(idle);clearTimeout(settling);
+    if(view&&view.watch)view.watch.disconnect();
+    faces.forEach(item=>{item.canvas.width=item.canvas.height=1});faces.clear();
+    const root=$('bookView');if(root)root.hidden=true;
+    view=null;book=null;
+  }
+
+  /* ---------- download ---------- */
+  /* plain letters only: the hidden text of a PDF has no Japanese and no macrons */
+  const plain=value=>String(value).normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[–—]/g,'-').replace(/[^\x20-\x7e]/g,'').replace(/\s+/g,' ').trim();
+  const wordOf=which=>which==='book'?'':'_'+book.singles[which].term.replace(/[^0-9A-Za-z]+/g,'');
+  /* which: 'book', or the number of a semester */
+  async function pdf(progress,name,which){
+    await ensurePdfLibraries();
+    const JsPdf=window.jspdf&&window.jspdf.jsPDF;
+    if(!JsPdf)throw new Error('jsPDF library is unavailable.');
+    /* A4: upright for the closed book, landscape for two open pages */
+    const mine=book,title=name+wordOf(which)+'.pdf',list=sheetsOf(which).map(({size:[wide,high],draw})=>{const tall=high>wide,scale=841.89/(tall?high:wide);return{wide:wide*scale,high:high*scale,scale,lie:tall?'portrait':'landscape',draw}});
+    const file=new JsPdf({orientation:list[0].lie,unit:'pt',format:[list[0].wide,list[0].high],compress:true,putOnlyUsedFonts:true});
+    for(let step=0;step<list.length;step++){
+      progress('Drawing '+(step+1)+' of '+list.length+'...');
+      await delay(30);
+      if(book!==mine)throw new Error('The document was closed.');
+      const log=[],page=list[step],canvas=page.draw(2,log);
+      if(step)file.addPage([page.wide,page.high],page.lie);
+      file.addImage(canvas.toDataURL('image/jpeg',.9),'JPEG',0,0,page.wide,page.high,undefined,'FAST');
+      canvas.width=canvas.height=1;
+      try{
+        if(typeof file.GState==='function')file.setGState(new file.GState({opacity:0}));else file.setTextColor(255,255,255);
+        file.setFont('helvetica','normal');
+        log.forEach(item=>{const words=plain(item.t);if(words){file.setFontSize(Math.max(4,item.s*page.scale*.86));file.text(words,item.x*page.scale,item.y*page.scale)}});
+        if(typeof file.GState==='function')file.setGState(new file.GState({opacity:1}));
+      }catch(error){console.warn('The text layer was skipped:',error)}
+    }
+    return{name:title,blob:file.output('blob')};
+  }
+  /* one semester, one picture */
+  async function png(progress,name,number){
+    progress('Drawing the picture...');
+    await delay(30);
+    if(!book)throw new Error('The document was closed.');
+    const title=name+wordOf(number)+'.png',canvas=poster(number,1.5);
+    const blob=await new Promise((resolve,reject)=>canvas.toBlob(made=>made&&made.size?resolve(made):reject(new Error('The picture could not be made.')),'image/png'));
+    canvas.width=canvas.height=1;
+    return{name:title,blob};
+  }
+
+  return{open,close,pdf,png,sheet,sheets,sheetsOf,poster,semesters,nowSemester,next,previous,goTo,Sound,state:()=>view&&{turned:view.turned,side:view.side,single:view.single,zoom:view.zoom,busy:Boolean(view.flight||view.motion),leaves:leaves(),pages:count(),faces:faces.size,scale:view.scale},
+    /* for checks: a leaf held still */
+    hold(from,to,p){view.turned=from;const flight=begin(from,to);flight.p=p;follow(flight,flight.startX,flight.endX);draw()},letGo(){view.flight=null;view.camera.x=rest();draw()}};
+})();
+
+/* ---------- choosing what to download ----------
+   One semester (cover, profile and that semester), or the whole book. The
+   whole book comes as a PDF only. */
+const BookPick=(()=>{
+  let box=null,kind='pdf',chosen='book',timer=0,back=null;
+  const card=()=>$('documentReviewModal').querySelector('.documentReviewCard'),format=()=>kind==='pdf'?'PDF':'PNG';
+  function open(which){
+    if(box)return;
+    kind=which;back=document.activeElement;
+    const list=BookView.semesters(),pages=BookView.state().pages;
+    chosen=kind==='pdf'?'book':list.length?BookView.nowSemester():null;
+    const choice=(key,name,note,extra)=>'<button type="button" class="bpView'+(extra||'')+'" role="radio" aria-checked="false" data-choice="'+key+'"><span class="bpPicture" aria-hidden="true"></span><span class="bpName"><strong>'+escapeHtml(name)+'</strong><em>'+escapeHtml(note)+'</em></span></button>';
+    box=document.createElement('div');
+    box.className='bookPick';box.tabIndex=-1;
+    box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','Download as '+format());
+    box.innerHTML='<div class="bpBox"><div class="phTop"><h2>Download as '+format()+'</h2><button type="button" class="phX" data-bp="close" aria-label="Close"></button></div>'+
+      '<p class="bpText">'+(kind==='pdf'?'Choose the whole book, or one semester with the cover and the profile.':'One picture with the cover, the profile and the semester you choose. The whole book is available as PDF.')+'</p>'+
+      '<div class="bpGrid" role="radiogroup" aria-label="What to download">'+
+        (kind==='pdf'?choice('book','Whole book',pages+' pages, cover to cover',' is-book')+(list.length?'<h3>One semester</h3>':''):list.length?'':'<p class="bpNone">No semester is recorded yet.</p>')+
+        list.map((item,at)=>choice(at,item.term,item.year)).join('')+'</div>'+
+      '<div class="bpFoot"><button type="button" class="phGo" data-bp="go"></button></div></div>';
+    box.addEventListener('click',press);
+    box.addEventListener('keydown',step);
+    $('documentReviewModal').appendChild(box);
+    card().inert=true;
+    mark();
+    const now=picked();
+    if(now){const grid=box.querySelector('.bpGrid'),low=now.offsetTop+now.offsetHeight-grid.offsetTop-grid.clientHeight;if(low>0)grid.scrollTop=low+20}
+    box.focus({preventScroll:true});
+    /* the small pictures come one after the other, so the window opens at once */
+    const waiting=Array.from(box.querySelectorAll('.bpView')),sharp=Math.min(2,window.devicePixelRatio||1);
+    const draw=()=>{
+      const item=waiting.shift();
+      if(!item||!box)return;
+      const key=item.dataset.choice;
+      item.querySelector('.bpPicture').appendChild(key==='book'?BookView.sheet(0,.16*sharp):BookView.poster(Number(key),.13*sharp));
+      timer=setTimeout(draw,12);
+    };
+    timer=setTimeout(draw,30);
+  }
+  const picked=()=>box.querySelector('.bpView[data-choice="'+chosen+'"]');
+  function mark(){
+    box.querySelectorAll('.bpView').forEach(item=>{const on=item.dataset.choice===String(chosen);item.setAttribute('aria-checked',String(on));item.tabIndex=on?0:-1});
+    const go=box.querySelector('[data-bp=go]');
+    go.disabled=chosen===null;
+    go.textContent='Download '+(chosen==='book'?'the whole book':chosen===null?'':BookView.semesters()[chosen].term)+' as '+format();
+  }
+  const choose=item=>{chosen=item.dataset.choice==='book'?'book':Number(item.dataset.choice);mark()};
+  function step(event){
+    const way={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[event.key],all=Array.from(box.querySelectorAll('.bpView')),at=all.indexOf(document.activeElement);
+    if(!way||at<0)return;
+    event.preventDefault();
+    const item=all[(at+way+all.length)%all.length];choose(item);item.focus();
+  }
+  function press(event){
+    if(event.target===box){close();return}
+    const view=event.target.closest('.bpView'),button=event.target.closest('[data-bp]');
+    if(view){choose(view);return}
+    if(!button||button.disabled)return;
+    if(button.dataset.bp==='close'){close();return}
+    const which=kind,what=chosen;close();downloadBook(which,what);
+  }
+  function close(){
+    if(!box)return;
+    clearTimeout(timer);
+    box.querySelectorAll('canvas').forEach(canvas=>{canvas.width=canvas.height=1});
+    box.remove();box=null;
+    card().inert=false;
+    if(back&&back.isConnected)back.focus({preventScroll:true});
+  }
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&box){event.stopPropagation();event.preventDefault();close()}},true);
+  return{open,close,isOpen:()=>Boolean(box)};
+})();
+
+/* =====================================================================
+   V216 — THE ACADEMIC RECORDS AS A LINK
+   .../?record=2607KSI004 opens the book by itself: a cover to open and pages
+   to turn. Nothing else of the site is shown or loaded, and nothing can be
+   downloaded there. The address always follows the Gakusei ID. A semester
+   that is not published is not in this book either.
+   ===================================================================== */
+const RecordLink=(()=>{
+  const clean=value=>String(value||'').normalize('NFKC').replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+  const id=clean(new URLSearchParams(location.search).get('record')),active=Boolean(id);
+  const home=()=>location.href.split(/[?#]/)[0].replace(/index\.html$/,'');
+  const addressOf=student=>home()+'?record='+encodeURIComponent(clean(student));
+
+  /* ---------- the short address: mahoutokoro.github.io/2607KSI004 ----------
+     One file (404.html) in the repository of the bare address leads to the book.
+     The choice is offered only where that file is really there. */
+  const KIND='mahoutokoro-gakusei-link-kind';
+  const shortOf=student=>/^(?=.*\d)[A-Z0-9]{4,20}$/.test(clean(student))?location.origin+'/'+clean(student):'';
+  let asked=null;
+  function findShort(){
+    if(!/^https?:$/.test(location.protocol)||new URL(home()).pathname==='/')return Promise.resolve(false);
+    if(!asked)asked=fetch(location.origin+'/404.html',{cache:'no-cache',credentials:'omit'}).then(answer=>answer.ok?answer.text():'').then(text=>text.includes('name="gakusei-short-link"')).catch(()=>false).then(found=>{if(!found)asked=null;return found});
+    return asked;
+  }
+  const lastKind=()=>{try{return localStorage.getItem(KIND)==='short'?'short':'full'}catch(error){return'full'}};
+  const keepKind=kind=>{try{localStorage.setItem(KIND,kind)}catch(error){}};
+
+  /* ---------- the page behind the link ---------- */
+  function door(title,text,failed){
+    const element=$('recordDoor');
+    element.classList.toggle('is-failed',Boolean(failed));
+    $('recordDoorTitle').textContent=title;$('recordDoorText').textContent=text;
+    $('recordDoorActions').hidden=!failed;$('recordDoorHome').href=home();
+  }
+  async function start(){
+    document.documentElement.classList.add('is-record');
+    door('Opening the academic records',id);
+    try{
+      const [data]=await Promise.all([GakuseiDataService.getAcademicPdfPayload(id,'','transcript'),AcademicPublicationControl.reload()]);
+      const payload=AcademicPublicationControl.filterPdfPayload(data);
+      if(!Array.isArray(payload.records)||!payload.records.length)throw new Error('not published');
+      await buildAcademicPdf(payload);
+      document.title='Academic Records of '+(decreeKnown(payload.student.namaLatin)||id);
+      $('documentProfileLink').href=home()+'?id='+encodeURIComponent(id);
+      document.documentElement.classList.add('is-record-open');
+    }catch(error){
+      console.error(error);
+      if(/not published/.test(error&&error.message))door('Not published yet','The academic records of '+id+' are not published yet.',true);
+      else door('Record not opened','No academic record could be opened for '+id+'. Check the link, or try again.',true);
+    }
+  }
+
+  /* ---------- the window with the link ---------- */
+  let box=null,back=null,waiting=false;
+  async function share(){
+    if(box||waiting)return;
+    /* known at once except the first time; never waits long */
+    waiting=true;const found=await withTimeout(findShort(),1200,false).catch(()=>false);waiting=false;
+    const payload=currentDocumentReview&&currentDocumentReview.documentData&&currentDocumentReview.documentData.payload,student=payload&&payload.student;
+    if(box||!student||$('documentReviewModal').classList.contains('hidden'))return;
+    const full=addressOf(student.nomorId),short=found?shortOf(student.nomorId):'',name=decreeKnown(student.namaLatin)||student.nomorId;
+    const tweet=url=>'https://twitter.com/intent/tweet?text='+encodeURIComponent('Academic Records of '+name+', Mahoutokoro Institute of Spirit and Magic')+'&url='+encodeURIComponent(url);
+    const choice=(kind,label)=>'<label><input type="radio" name="rlKind" value="'+kind+'"'+(kind===now?' checked':'')+'><span>'+label+'</span></label>';
+    let now=short?lastKind():'full',address=now==='short'?short:full;
+    back=document.activeElement;
+    box=document.createElement('div');
+    box.className='bookPick rlSheet';box.tabIndex=-1;
+    box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label','Share link');
+    box.innerHTML='<div class="bpBox"><div class="phTop"><h2>Share link</h2><button type="button" class="phX" data-rl="close" aria-label="Close"></button></div>'+
+      '<p class="bpText">Anyone with this link can open the book of '+escapeHtml(name)+' and turn its pages.</p>'+
+      (short?'<div class="rlKind" role="radiogroup" aria-label="Link length">'+choice('full','Full link')+choice('short','Short link')+'</div>':'')+
+      '<div class="rlField"><input type="text" readonly aria-label="Link" value="'+escapeHtml(address)+'"></div>'+
+      '<div class="bpFoot rlFoot"><button type="button" class="phGo" data-rl="copy">Copy link</button>'+
+      '<a class="phGo is-second" target="_blank" rel="noopener" href="'+escapeHtml(tweet(address))+'">Post on X</a></div></div>';
+    const field=box.querySelector('.rlField input'),copy=box.querySelector('[data-rl=copy]');
+    field.addEventListener('focus',()=>field.select());
+    box.addEventListener('change',event=>{
+      if(event.target.name!=='rlKind')return;
+      now=event.target.value;keepKind(now);address=now==='short'?short:full;
+      field.value=address;copy.textContent='Copy link';box.querySelector('a.phGo').href=tweet(address);
+    });
+    box.addEventListener('click',async event=>{
+      const button=event.target.closest('[data-rl]');
+      if(event.target===box||button&&button.dataset.rl==='close'){close();return}
+      if(button!==copy)return;
+      const done=await copyPlainText(address);
+      if(!box)return;
+      copy.textContent=done?'Link copied':'Select the link and copy it';
+      if(!done)field.focus();
+      setTimeout(()=>{if(box)copy.textContent='Copy link'},2200);
+    });
+    $('documentReviewModal').appendChild(box);
+    $('documentReviewModal').querySelector('.documentReviewCard').inert=true;
+    box.focus({preventScroll:true});
+  }
+  function close(){
+    if(!box)return;
+    box.remove();box=null;
+    $('documentReviewModal').querySelector('.documentReviewCard').inert=false;
+    if(back&&back.isConnected)back.focus({preventScroll:true});
+  }
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&box){event.stopPropagation();event.preventDefault();close()}},true);
+  return{active,start,share,close,addressOf,shortOf,findShort};
+})();
+
+/* ---------- from the school data to a book ---------- */
+/* a picture that may also be saved again, or null */
+async function bookImage(urls,stamp){
+  const list=uniqueImageUrls(urls),tries=[];
+  list.forEach(url=>{tries.push(corsSafeImageUrl(url))});list.forEach(url=>{if(!tries.includes(url))tries.push(url)});
+  for(const url of tries){
+    const image=await new Promise(resolve=>{
+      const item=new Image(),timer=setTimeout(()=>resolve(null),9000);
+      item.crossOrigin='anonymous';item.referrerPolicy='no-referrer';
+      item.onload=()=>{clearTimeout(timer);resolve(item.naturalWidth>1?item:null)};item.onerror=()=>{clearTimeout(timer);resolve(null)};
+      item.src=cache(url);
+    });
+    if(!image)continue;
+    try{const test=document.createElement('canvas');test.width=test.height=1;const pen=test.getContext('2d');pen.drawImage(image,0,0,1,1);pen.getImageData(0,0,1,1)}catch(error){continue}
+    if(!stamp)return image;
+    const clear=makeTransparentStampDataUrl(image);
+    if(!clear)return image;
+    return new Promise(resolve=>{const item=new Image();item.onload=()=>resolve(item);item.onerror=()=>resolve(image);item.src=clear});
+  }
+  return null;
+}
+/* "2026年3月30日", "30 March 2026", "30/03/2026" → 2026-03-30; '' when it is no date */
+function bookDay(value){
+  const text=String(value||'').normalize('NFKC').trim(),pad=number=>String(number).padStart(2,'0');
+  const make=(y,m,d)=>m>=1&&m<=12&&d>=1&&d<=31?y+'-'+pad(m)+'-'+pad(d):'';
+  let hit=text.match(/(\d{4})\s*(?:年|[-/.])\s*(\d{1,2})\s*(?:月|[-/.])\s*(\d{1,2})/);
+  if(hit)return make(hit[1],Number(hit[2]),Number(hit[3]));
+  hit=text.match(/(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})/);
+  if(hit)return make(hit[3],Number(hit[2]),Number(hit[1]));
+  const MONTHS=['jan','feb','mar','apr','m(?:ay|ei)','jun','jul','a(?:ug|gu)','sep','o[ck]t','nov','de[cs]'],lower=text.toLowerCase(),month=MONTHS.findIndex(name=>new RegExp('(?:^|[^a-z])'+name).test(lower))+1,year=(lower.match(/\d{4}/)||[])[0],day=(lower.replace(/\d{4}/,' ').match(/\d{1,2}/)||[])[0];
+  return month&&year&&day?make(year,month,Number(day)):'';
+}
+async function makeAcademicBook(payload){
+  const student=payload.student||{},assets=payload.assets||{},graduated=Boolean(student.isGraduated),number=BookPages.numberOf;
+  const model=buildTranscriptModel(payload.records||[],payload.contributions||[],payload.unrecordedAchievements||[]);
+  const list=model.semesterRecords,latest=Math.max(0,...(payload.records||[]).map(item=>number(item&&(item.semesterTitle||item.sheetName))));
+  await Promise.all([
+    loadDecreeFonts(JSON.stringify([student,payload.records,payload.contributions,payload.unrecordedAchievements,SiteText.raw('officials')])+' 年生魔法所専通知簿 ō 0123456789 Academic Records Issued Headmaster Student Affairs'),
+    withTimeout(SiteText.load(false).catch(()=>false),4000,false)
+  ]);
+  /* who signs: a semester page its own officials, the summary those of the graduation day */
+  const signers=new Map(),closing=graduated?SchoolOfficials.date(bookDay(student.graduationDate),latest):SchoolOfficials.current(latest);
+  list.forEach(item=>{const n=number(item.semesterTitle||item.sheetName);if(!signers.has(n))signers.set(n,SchoolOfficials.semester(n))});
+  const people=Array.from(signers.values()).concat(closing).flatMap(pair=>[pair.headmaster,pair.affairs]),stamps=new Map();
+  people.forEach(person=>{const key=person.stamps.join('|');if(key&&!stamps.has(key))stamps.set(key,bookImage(person.stamps,true))});
+  const devotedCover=model.devotedRecord?mediaImageUrls(model.devotedRecord.devotedStudentCover):[];
+  const [photo,crest,logo,emblem,cover]=await Promise.all([
+    bookImage((assets.photoUrls||[]).concat(assets.photo||[])),bookImage((assets.dormLogoUrls||[]).concat(assets.dormLogo||[])),
+    bookImage((assets.headerLogoUrls||[]).concat(assets.headerLogo||[],PROMOTION_LOGO_DATA_URL)),BookArt.loadEmblem(),devotedCover.length?bookImage(devotedCover):null
+  ]);
+  for(const person of people)person.image=await(stamps.get(person.stamps.join('|'))||null);
+  const art={photo,crest,logo,cover,emblem},sign=n=>signers.get(n);
+  /* a right-hand page always has a left-hand one */
+  const even=list=>{if(list.length%2)list.push(BookPages.last());return list},termOf=item=>decreeKnown((String(item.semesterTitle||item.sheetName||'').match(/\d+\s*A\.\s*R\.?/i)||[item.semesterTitle||item.sheetName])[0]);
+  const singles=list.map(item=>({term:termOf(item)||'–',year:gakuseiYear(decreeKnown(item.nenseiLabel))||'',record:item,pages:even(BookPages.single(payload,model,item,art,sign))}));
+  return{title:'Academic Records',kanji:'通知簿',student,art,pages:even(BookPages.whole(payload,model,art,sign,closing)),singles};
 }
 
 /* =====================================================================
@@ -10187,7 +11619,7 @@ function recapSheet(data,first){
   const counts=[['Students','students',summary.total],['Promoted','promoted',summary.promoted],['Retained','retained',summary.retained]];
   if(Number(summary.unspecified)>0)counts.push(['Unspecified','unspecified',summary.unspecified]);
   const houses=['TSY','KSI','YMY'].map(code=>rows.find(row=>row.dormCode===code&&(row.crestUrls||[]).length)).filter(Boolean).map(row=>row.crestUrls);
-  const sheet=letterSheet({assets,generatedDateLatin:data.generatedDateLatin},{
+  const sheet=letterSheet({assets,generatedDateLatin:data.generatedDateLatin,officials:data.officials},{
     title:'Nensei Promotion Recap',first,className:'recapLetter',kind:'recap',crests:houses,
     intro:body=>transcriptElement('div','rcSummary'+(first?counts.length>3?' is-four':'':' is-brief'),
       '<div class="rcTerm"><strong><span>'+escapeHtml(term)+'</span></strong>'+(first?'<em>Semester</em>':'')+'</div>'+
@@ -10313,8 +11745,8 @@ function buildTranscriptModel(records,contributions,unrecordedAchievements){
    *   boleh menyumbang nilai non-zero agar hasil belajar yang valid tidak hilang.
    * - Nilai 0 yang berasal dari record RETAINED tidak dimasukkan ke transcript.
    *
-   * Academic Records di halaman siswa tetap menampilkan timeline lengkap;
-   * penyaringan ini hanya berlaku untuk Academic Transcript.
+   * Halaman siswa tetap menampilkan timeline lengkap; penyaringan ini hanya
+   * berlaku untuk buku Academic Records.
    */
   const transcriptStatus=record=>String(record&&record.gradeStatus||'')
     .normalize('NFKC')
@@ -10395,7 +11827,8 @@ function buildTranscriptModel(records,contributions,unrecordedAchievements){
       officeEvent:String(item&&item.officeEvent||'').trim()||'-',
       contribution:String(item&&item.contribution||'').trim()||'-',
       nensei:String(item&&item.nensei||'').trim()||'7 NENSEI',
-      semester:String(item&&item.semester||'').trim()||'-'
+      semester:String(item&&item.semester||'').trim()||'-',
+      semesters:Array.isArray(item&&item.semesters)?item.semesters:[]
     }));
 
   const studyMarks=subjectRows
@@ -10422,6 +11855,9 @@ function buildTranscriptModel(records,contributions,unrecordedAchievements){
     : null;
 
   return {
+    /* the semesters the transcript counts, oldest first, and the devoted record */
+    semesterRecords:transcriptRecords,
+    devotedRecord,
     subjectRows,
     achievementRows,
     contributionRows,
@@ -10734,8 +12170,8 @@ function makeTransparentStampDataUrl(image){
 
     async function openDocumentReview(config){
       const settings=config||{};
-      const pages=Array.isArray(settings.pages)?settings.pages:[];
-      if(!pages.length)throw new Error('No document pages were generated.');
+      const pages=Array.isArray(settings.pages)?settings.pages:[],bound=Boolean(settings.book);
+      if(!pages.length&&!bound)throw new Error('No document pages were generated.');
 
       const pagesBox=$('documentReviewPages');
       pagesBox.innerHTML='';
@@ -10746,6 +12182,7 @@ function makeTransparentStampDataUrl(image){
         subtitle:settings.subtitle||'',
         fileName:settings.fileName||'MAHOUTOKORO_DOCUMENT.pdf',
         pages,
+        book:settings.book||null,
         documentData:settings.documentData||null,
         fontEmbedCSS:''
       };
@@ -10761,7 +12198,16 @@ function makeTransparentStampDataUrl(image){
       if(pdfButton)pdfButton.textContent='LOADING ASSETS...';
       if(pngButton)pngButton.textContent='LOADING ASSETS...';
 
+      $('documentReviewModal').classList.toggle('is-book',bound);
+      $('documentReviewViewport').hidden=bound;
       $('documentReviewModal').classList.remove('hidden');
+      if(bound){
+        document.body.classList.add('document-review-open');
+        BookView.open(settings.book);
+        pdfButton.disabled=pngButton.disabled=false;
+        pdfButton.textContent='DOWNLOAD AS PDF';pngButton.textContent='DOWNLOAD AS PNG';
+        return;
+      }
       document.body.classList.add('document-review-open');
       $('documentReviewViewport').scrollTop=0;
       requestAnimationFrame(fitDocumentReviewPagesForViewport);
@@ -10785,6 +12231,10 @@ function makeTransparentStampDataUrl(image){
     }
 
     function closeDocumentReview(){
+      /* behind a link there is nothing but the book */
+      if(RecordLink.active)return;
+      RecordLink.close();
+      BookView.close();
       clearMobileDocumentReviewFit();
       $('documentReviewModal').classList.add('hidden');
       document.body.classList.remove('document-review-open');
@@ -11104,8 +12554,33 @@ function makeTransparentStampDataUrl(image){
       });
     }
 
+/* a book draws its own sheets; nothing has to be captured from the screen */
+async function downloadBook(kind,which){
+  if(pdfBusy)return;
+  pdfBusy=true;
+  const buttons=[$('documentDownloadButton'),$('documentPngButton')],mine=buttons[kind==='pdf'?0:1],label=mine.textContent;
+  buttons.forEach(button=>{button.disabled=true});
+  mine.textContent=kind==='pdf'?'PREPARING PDF...':'PREPARING PNG...';
+  try{
+    const name=sanitizeDownloadName(currentDocumentReview.fileName||'MAHOUTOKORO_DOCUMENT.pdf','').replace(/\.pdf$/i,'');
+    const made=await BookView[kind](showPdf,name,which);
+    if(!made.blob||!made.blob.size)throw new Error('The generated file is empty.');
+    await triggerBlobDownload(made.blob,made.name);
+    setStatus(kind==='pdf'?'PDF downloaded.':'PNG picture downloaded.');
+  }catch(error){
+    console.error(error);
+    setStatus((kind==='pdf'?'PDF':'PNG')+' error: '+(error.message||error));
+  }finally{
+    buttons.forEach(button=>{button.disabled=false});
+    mine.textContent=label;
+    pdfBusy=false;
+    hidePdf();
+  }
+}
+
 async function downloadReviewedDocumentAsPdf(){
       if(!currentDocumentReview||pdfBusy)return;
+      if(currentDocumentReview.book)return BookPick.open('pdf');
 
       pdfBusy=true;
       const pdfButton=$('documentDownloadButton');
@@ -11248,6 +12723,7 @@ async function downloadReviewedDocumentAsPdf(){
 
     async function downloadReviewedDocumentAsPng(){
       if(!currentDocumentReview||pdfBusy)return;
+      if(currentDocumentReview.book)return BookPick.open('png');
 
       pdfBusy=true;
       const pngButton=$('documentPngButton');
@@ -12287,8 +13763,12 @@ const SiteBackend=(()=>{
   }
   return{
     guest:(action,params,timeout)=>send(Object.assign({action},params),timeout),
-    student:(action,params,timeout)=>send(Object.assign({action,token:StudentPortalAuth.token()},params),timeout),
-    admin:(action,params)=>send(Object.assign({action,password:AcademicPublicationControl.getAdminPasswordForBackend()},params))
+    /* a session that has run out is renewed once, without asking for the password */
+    student:async(action,params,timeout)=>{
+      const go=()=>send(Object.assign({action,token:StudentPortalAuth.token()},params),timeout);
+      try{return await go()}catch(error){if(/login has ended|log in again/i.test(error.message)&&await StudentPortalAuth.renew())return go();throw error}
+    },
+    admin:(action,params,timeout)=>send(Object.assign({action,password:AcademicPublicationControl.getAdminPasswordForBackend()},params),timeout)
   };
 })();
 
@@ -12381,7 +13861,7 @@ const SiteText=(()=>{
       ['pRp','RP total','line','Total RP',D,DATA],
       ['pFhp','FHP total','line','Total FHP',D,DATA],
       ['pActivity','Point log, second heading','line','Current Semester Activity',D,DATA],
-      ['qTranscript','Transcript link','line','See Transcript',M,'#asTranscript'],
+      ['qTranscript','Academic records link','line','See Academic Records',M,'#asTranscript'],
       ['qMoney','Balance tile','line','Balance',M,'#asTiles'],
       ['qCard','ID card tile','line','ID Card',M,'#asTiles'],
       ['qCard2','ID card tile, second line','line','Nametag',M,'#asTiles'],
@@ -12410,10 +13890,10 @@ const SiteText=(()=>{
       ['aTitle','Heading','line','Academic Records',D,ACAD],
       ['aText','Description','text','From the first recorded semester through the latest semester.',D,ACAD],
       ['aCount','Number of semesters','line','{count} RECORDED',D,'#academicCount'],
-      ['aTranscript','Transcript button','line','VIEW ACADEMIC TRANSCRIPT',D,ACAD],
+      ['aTranscript','Academic records button','line','VIEW ACADEMIC RECORDS',D,ACAD],
+      ['aNote','Note about the report card','text','Untuk melihat rapor, klik View Academic Records.',D,ACAD],
       ['aStatus','Grade status','line','Grade Status',D,ACAD],
       ['aRank','Ranking result','line','Ranking Result',D,ACAD],
-      ['aDetail','Detail button','line','VIEW DETAIL',D,ACAD],
       ['aActivity','Activities','line','Activity Participation',D,ACAD],
       ['aYes','Activity: took part','line','PARTICIPATED',D,ACAD],
       ['aNo','Activity: did not take part','line','NOT PARTICIPATED',D,ACAD],
@@ -12427,8 +13907,7 @@ const SiteText=(()=>{
       ['bWaiting','No results yet','text','No published results for this semester yet.',M,JOUR],
       ['bLog','Point log button','line','See {semester} Point Log',M,JOUR],
       ['bNever','Activity: not eligible','line','Not eligible',M,JOUR],
-      ['bDetail','Detail button beside Apply SOA','line','View Detail',M,JOUR],
-      ['bDetail2','Detail button','line','View {semester} Detail',M,JOUR],
+      ['bNote','Note about the report card','text','Untuk melihat rapor, cek Academic Records.',M,JOUR],
       ['bHonours','Achievements button','line','See Achievements',M,JOUR]]},
     {key:'soa',name:'SOA',about:'Where students apply for SOA',preview:true,fields:[
       ['text','Description','text',''],
@@ -12700,6 +14179,7 @@ const SiteText=(()=>{
     SCREENS.forEach(name=>{if(group&&group[name]&&Object.keys(group[name]).length)store[name]=group[name]});
     return Object.keys(store).length?JSON.stringify(store):'';
   }
+  let rowsKept=null;
   function use(rows){
     const now=Date.now(),next=Object.assign({},rows);
     /* what was saved here a moment ago wins over a sheet that still answers with the old text */
@@ -12711,6 +14191,7 @@ const SiteText=(()=>{
       if(value)next[item.key]=value;else delete next[item.key];
     });
     saved=read(next);
+    rowsKept=next;
     open=next.photoOpen!=='false';
     try{localStorage.setItem(STORE,JSON.stringify(next))}catch(error){}
     apply();
@@ -12745,7 +14226,7 @@ const SiteText=(()=>{
     held.set('photoOpen',{at:Date.now(),key:'photoOpen',value:next?'':'false'});
     use(rowsNow());
   }
-  function rowsNow(){try{return JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(error){const rows={};Object.keys(saved).forEach(key=>{rows[key]=JSON.stringify(saved[key])});return rows}}
+  function rowsNow(){if(rowsKept)return Object.assign({},rowsKept);try{return JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(error){const rows={};Object.keys(saved).forEach(key=>{rows[key]=JSON.stringify(saved[key])});return rows}}
   /* what the editor works with: only the fields that exist on that screen */
   const first=(key,where)=>{const out={};fieldsOf(groupOf(key),where).forEach(field=>{out[field[0]]=field[3]});return JSON.parse(JSON.stringify(out))};
   /* the part of a stored row that belongs to one group */
@@ -12754,7 +14235,9 @@ const SiteText=(()=>{
   const groups=where=>GROUPS.map(group=>Object.assign({},group,{fields:fieldsOf(group,where)})).filter(group=>group.fields.length);
 
   return{groups,screen,get,start,load,save,setOpen,values,originals:first,
-    changed:(key,where)=>Object.keys(mineOf(key,where)).length>0,photoOpen:()=>open,ready:()=>ready,onChange:listener=>listeners.push(listener)};
+    changed:(key,where)=>Object.keys(mineOf(key,where)).length>0,
+    /* rows that are not wording, such as the list of officials */
+    raw:key=>String(rowsNow()[key]||''),hold(key,value){held.set(key,{at:Date.now(),key,value});const rows=rowsNow();if(value)rows[key]=value;else delete rows[key];use(rows)},photoOpen:()=>open,ready:()=>ready,onChange:listener=>listeners.push(listener)};
 })();
 
 /* description + requirements as they appear above a form */
@@ -12768,21 +14251,30 @@ const PhotoStudio=(()=>{
   let view=null;
 
   const houseOfId=id=>/KSI/.test(id)?'kosei':/TSY/.test(id)?'tsukiyomi':/YMY/.test(id)?'yamiyo':'';
-  const me=()=>StudentPortalAuth.current();
+  /* whose photo: the student who is logged in, or any student for the developer */
+  const mine=()=>StudentPortalAuth.current();
+  const me=()=>view?view.who:mine();
   const custom=()=>me()?GakuseiDataService.ownPhoto(me().id):null;
+  const isDeveloper=()=>AcademicPublicationControl.isDeveloper();
 
-  /* the camera buttons: only on the record of the student who is logged in */
+  /* the camera buttons: on the record of the student who is logged in, and on every record for the developer */
   function sync(){
-    const mine=GakuseiDataService.ownPhotosReady()&&StudentPortalAuth.matchesStudent(currentStudentId);
-    ['asPhotoEdit','profilePhotoEdit'].forEach(id=>{const button=$(id);if(button)button.hidden=!mine});
+    const show=GakuseiDataService.ownPhotosReady()&&Boolean(currentStudentId)&&(isDeveloper()||StudentPortalAuth.matchesStudent(currentStudentId));
+    ['asPhotoEdit','profilePhotoEdit'].forEach(id=>{const button=$(id);if(button)button.hidden=!show});
     const session=$('studentPhotoButton');
     if(session)session.hidden=!(GakuseiDataService.ownPhotosReady()&&StudentPortalAuth.isAuthenticated());
   }
 
   /* ---------- the panel: a bottom sheet on phones, a window on desktop ---------- */
-  function open(){
-    if(alive()||!me()||!GakuseiDataService.ownPhotosReady())return;
-    const phone=PhoneApp.isPhone(),house=houseOfId(me().id),element=document.createElement('div');
+  /* someone: {id, name} chosen by the developer; without it the record that is open, or the own one */
+  function open(someone,own){
+    if(alive()||!GakuseiDataService.ownPhotosReady())return;
+    let who=someone&&someone.id?someone:null;
+    if(!who&&!own&&isDeveloper()&&currentStudentId&&!StudentPortalAuth.matchesStudent(currentStudentId))who={id:currentStudentId,name:currentStudentName};
+    if(who&&!isDeveloper())return;
+    who=who?{id:String(who.id),name:String(who.name||who.id),staff:true}:mine();
+    if(!who)return;
+    const phone=PhoneApp.isPhone(),house=houseOfId(who.id),element=document.createElement('div');
     element.className=(phone?'apSheet cpSheet ':'')+'phStudio'+(house?' dorm-'+house:'');
     if(!phone)element.id='photoStudio';
     element.tabIndex=-1;
@@ -12790,7 +14282,7 @@ const PhotoStudio=(()=>{
     element.setAttribute('aria-modal','true');
     element.setAttribute('aria-label',SiteText.get('photo.title'));
     element.innerHTML='<div class="'+(phone?'apSheetBox ':'')+'phBox"></div>';
-    view={element,phone,box:element.firstChild,back:document.activeElement,picture:null,busy:false};
+    view={who,element,phone,box:element.firstChild,back:document.activeElement,picture:null,busy:false};
     element.addEventListener('click',event=>{
       const button=event.target.closest('[data-ph]');
       if(button)press(button.dataset.ph);
@@ -12818,27 +14310,28 @@ const PhotoStudio=(()=>{
   function drawStart(message){
     if(!alive())return;
     view.picture=null;
-    const isOpen=SiteText.photoOpen(),own=custom();
-    view.box.innerHTML=top(escapeHtml(SiteText.get('photo.title')))+
-      siteWordsHtml(SiteText.get('photo.text'),SiteText.get('photo.rules'))+
+    const staff=me().staff,isOpen=staff||SiteText.photoOpen(),own=custom();
+    view.box.innerHTML=(staff?top('Photo of '+escapeHtml(me().name))+'<p class="phText">You are changing this as the developer. The photo in the school system itself stays as it is.</p>':top(escapeHtml(SiteText.get('photo.title')))+
+      siteWordsHtml(SiteText.get('photo.text'),SiteText.get('photo.rules')))+
       (isOpen?'':'<p class="phNote">Photo changes are closed at the moment.</p>')+
       (message?'<p class="phNote is-bad" role="alert">'+escapeHtml(message)+'</p>':'')+
       '<input type="file" class="phFile" accept="image/jpeg,image/png,image/webp" aria-label="Choose a photo" tabindex="-1">'+
-      button('choose','Choose Photo','phGo',!isOpen)+
+      button('choose','Choose New Photo','phGo',!isOpen)+button('adjust','Adjust Original Photo','phGo is-second',!isOpen)+
       (own?button('original','Use Original Photo'):'')+button('close',own?'Close':'Not Now');
     view.box.querySelector('.phFile').addEventListener('change',event=>{const file=event.target.files&&event.target.files[0];if(file)load(file)});
     view.box.scrollTop=0;
   }
 
   function drawOriginal(message){
-    view.box.innerHTML=top('Use Original Photo')+'<p class="phText">Your own photo will be removed and the original from the school system will be shown again.</p>'+
+    view.box.innerHTML=top('Use Original Photo')+'<p class="phText">'+(me().staff?'The photo of '+escapeHtml(me().name)+' that was set here':'Your own photo')+' will be removed and the original from the school system will be shown again.</p>'+
       (message?'<p class="phNote is-bad" role="alert">'+escapeHtml(message)+'</p>':'')+
-      button('remove','Yes, Use Original','phGo')+button('start','Keep My Photo');
+      button('remove','Yes, Use Original','phGo')+button('start',me().staff?'Keep This Photo':'Keep My Photo');
   }
 
   async function press(action){
     if(!alive()||view.busy)return;
     if(action==='choose')view.box.querySelector('.phFile').click();
+    else if(action==='adjust')loadOriginal();
     else if(action==='close')close();
     else if(action==='start')drawStart();
     else if(action==='original')drawOriginal();
@@ -12859,6 +14352,51 @@ const PhotoStudio=(()=>{
       return;
     }
     if(!alive()){URL.revokeObjectURL(url);return}
+    take(image,'');
+    URL.revokeObjectURL(url);
+  }
+  /* The original comes from Drive. It is only read, so it can be moved and
+     zoomed here; what is saved lies on top of it like any chosen photo. */
+  async function loadOriginal(){
+    const current=view,id=me().id;
+    view.busy=true;view.box.classList.add('is-busy');
+    view.box.querySelectorAll('button').forEach(item=>{item.disabled=item.dataset.ph!=='close'});
+    const go=view.box.querySelector('[data-ph=adjust]');
+    if(go)go.textContent='Opening…';
+    let image=null;
+    try{
+      if(!GakuseiDataService.originalPhoto(id).length)await GakuseiDataService.getStudentData(id).catch(()=>null);
+      const urls=GakuseiDataService.originalPhoto(id);
+      for(const url of urls.map(corsSafeImageUrl).concat(urls)){
+        image=await readable(url);
+        if(image||!alive()||view!==current)break;
+      }
+    }catch(error){console.warn('[Mahoutokoro original photo]',error)}
+    if(!alive()||view!==current)return;
+    view.busy=false;view.box.classList.remove('is-busy');
+    if(!image){drawStart('The original photo could not be opened. Check your connection, or choose a new photo.');return}
+    take(image,'original');
+  }
+  /* a picture whose pixels may be used, or null */
+  function readable(url){
+    return new Promise(resolve=>{
+      const image=new Image(),stop=result=>{clearTimeout(timer);image.onload=image.onerror=null;resolve(result)},timer=setTimeout(()=>stop(null),20000);
+      image.crossOrigin='anonymous';
+      image.referrerPolicy='no-referrer';
+      image.decoding='async';
+      image.onload=()=>{
+        try{
+          if(image.naturalWidth<40)return stop(null);
+          const test=document.createElement('canvas');test.width=test.height=2;
+          const pen=test.getContext('2d');pen.drawImage(image,0,0,2,2);pen.getImageData(0,0,1,1);
+          stop(image);
+        }catch(error){stop(null)}
+      };
+      image.onerror=()=>stop(null);
+      image.src=url;
+    });
+  }
+  function take(image,from){
     /* very large photos are made smaller once, so moving them stays smooth */
     const w=image.naturalWidth,h=image.naturalHeight,ratio=Math.min(1,2000/Math.min(w,h),3200/Math.max(w,h)),source=document.createElement('canvas');
     source.width=Math.max(1,Math.round(w*ratio));source.height=Math.max(1,Math.round(h*ratio));
@@ -12866,20 +14404,19 @@ const PhotoStudio=(()=>{
     context.fillStyle='#fff';context.fillRect(0,0,source.width,source.height);
     context.imageSmoothingQuality='high';
     context.drawImage(image,0,0,source.width,source.height);
-    URL.revokeObjectURL(url);
-    view.picture={source,w:source.width,h:source.height,zoom:1,x:.5,y:h>w?.36:.5,small:Math.min(w,h)<360};
+    view.picture={from,source,w:source.width,h:source.height,zoom:1,x:.5,y:h>w?.36:.5,small:Math.min(w,h)<360};
     drawFrame();
   }
 
   function drawFrame(message){
     const p=view.picture;
-    view.box.innerHTML=top('Adjust Photo')+
+    view.box.innerHTML=top(p.from?'Adjust Original Photo':'Adjust Photo')+
       '<div class="phStage" tabindex="0" role="group" aria-label="Photo. Drag to move, pinch or scroll to zoom. Arrow keys also move it."><canvas width="'+FULL+'" height="'+FULL+'"></canvas><i aria-hidden="true"></i></div>'+
       '<label class="phZoom"><span aria-hidden="true"></span><input type="range" min="1" max="4" step="0.01" value="'+p.zoom+'" aria-label="Zoom"><span class="is-big" aria-hidden="true"></span></label>'+
-      '<div class="phLooks" aria-hidden="true"><canvas width="184" height="184"></canvas><canvas width="96" height="96"></canvas><canvas width="64" height="64"></canvas><p>How it looks on your record, documents and lists</p></div>'+
+      '<div class="phLooks" aria-hidden="true"><canvas width="184" height="184"></canvas><canvas width="96" height="96"></canvas><canvas width="64" height="64"></canvas><p>How it looks on '+(me().staff?'the':'your')+' record, documents and lists</p></div>'+
       (p.small?'<p class="phNote">This photo is quite small and may look blurry.</p>':'')+
       (message?'<p class="phNote is-bad" role="alert">'+escapeHtml(message)+'</p>':'')+
-      button('send','Save Photo','phGo')+button('choose','Choose Another')+
+      button('send','Save Photo','phGo')+button('choose',p.from?'Choose New Photo':'Choose Another')+
       '<input type="file" class="phFile" accept="image/jpeg,image/png,image/webp" aria-label="Choose a photo" tabindex="-1">';
     view.box.querySelector('.phFile').addEventListener('change',event=>{const file=event.target.files&&event.target.files[0];if(file)load(file)});
     const stage=view.box.querySelector('.phStage'),range=view.box.querySelector('.phZoom input');
@@ -12962,28 +14499,29 @@ const PhotoStudio=(()=>{
     if(go)go.textContent=words;
   }
   async function send(){
-    const image=jpeg(FULL,MAX_CHARS),thumb=jpeg(SMALL,140000),id=me()&&me().id,mine=view;
+    const image=jpeg(FULL,MAX_CHARS),thumb=jpeg(SMALL,140000),who=me(),id=who.id,mine=view;
     wait('Saving…');
     try{
-      const result=await SiteBackend.student('setMyPhoto',{image,thumb},60000);
+      const result=who.staff?await SiteBackend.admin('developerSetPhoto',{studentId:id,name:who.name,image,thumb},60000):await SiteBackend.student('setMyPhoto',{image,thumb},60000);
       GakuseiDataService.noteOwnPhoto(result.id||id,result);
-      finish(mine,'Your new photo is on your record.');
+      finish(mine,who.staff?'The new photo of '+who.name+' is saved.':'Your new photo is on your record.');
     }catch(error){
-      if(!alive()||view!==mine){setStatus('Your photo was not saved. '+error.message);return}
+      if(!alive()||view!==mine){setStatus('The photo was not saved. '+error.message);return}
       view.busy=false;view.box.classList.remove('is-busy');
-      drawFrame(error.message);
+      drawFrame(who.staff?serverIsOld(error):error.message);
       view.box.querySelector('.is-bad').scrollIntoView({block:'nearest'});
     }
   }
   async function remove(){
-    const id=me()&&me().id,mine=view;
+    const who=me(),id=who.id,mine=view;
     wait('Removing…');
     try{
-      await SiteBackend.student('removeMyPhoto',{},45000);
+      if(who.staff)await SiteBackend.admin('adminResetPhoto',{studentId:id},45000);
+      else await SiteBackend.student('removeMyPhoto',{},45000);
       GakuseiDataService.noteOwnPhoto(id,null);
-      finish(mine,'Your original photo is shown again.');
+      finish(mine,who.staff?who.name+' uses the original photo again.':'Your original photo is shown again.');
     }catch(error){
-      if(!alive()||view!==mine){setStatus('Your photo was not removed. '+error.message);return}
+      if(!alive()||view!==mine){setStatus('The photo was not removed. '+error.message);return}
       view.busy=false;view.box.classList.remove('is-busy');
       drawOriginal(error.message);
     }
@@ -12999,10 +14537,11 @@ const PhotoStudio=(()=>{
     if(currentStudentId)fetchStudent(currentStudentId,true);
     if(document.body.classList.contains('front-mode'))loadCurrentGpRanking(true);
     PhoneApp.renderAccount();
+    AdminMore.draw();
   }
 
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&alive()&&!view.phone&&!view.busy){event.stopPropagation();close()}},true);
-  return{open,sync,refresh};
+  return{open,openMine:()=>open(null,true),sync,refresh};
 })();
 
 /* =========================================================
@@ -13041,7 +14580,7 @@ const AdminMore=(()=>{
       return '<li class="adRow adPhoto'+(asking?' is-ask':'')+'">'+face(item.urls,name,house,'is-big')+
         '<div class="adWho"><button type="button" data-open-student="'+escapeHtml(item.id)+'" title="Open student record">'+escapeHtml(name)+'</button><em>'+escapeHtml(item.id)+'</em>'+(when?'<em>Changed '+escapeHtml(when)+'</em>':'')+'</div>'+
         '<div class="adOrigin">'+face(original,name,house)+'<em>Original</em></div>'+
-        '<div class="adDo">'+(busy.has('reset|'+item.id)?'<span>Resetting…</span>':asking?'':button('reset','Reset','thin',' data-key="'+escapeHtml(item.id)+'" aria-label="Reset the photo of '+escapeHtml(name)+'"'))+'</div>'+
+        '<div class="adDo">'+(busy.has('reset|'+item.id)?'<span>Resetting…</span>':asking?'':(AcademicPublicationControl.isDeveloper()?button('photo','Change','thin is-plain',' data-key="'+escapeHtml(item.id)+'" data-name="'+escapeHtml(name)+'" aria-label="Change the photo of '+escapeHtml(name)+'"'):'')+button('reset','Reset','thin',' data-key="'+escapeHtml(item.id)+'" aria-label="Reset the photo of '+escapeHtml(name)+'"'))+'</div>'+
         (asking?askHtml('Go back to the original photo of '+escapeHtml(name)+'?','Yes, Reset','red'):'')+'</li>';
     }).join('')+'</ol>';
   }
@@ -13119,14 +14658,18 @@ const AdminMore=(()=>{
     if(!menu)return;
     const developer=AcademicPublicationControl.isDeveloper();
     /* site text and passwords belong to the developer; the server refuses them to anyone else */
-    if(!developer&&(page==='text'||page==='keys'))page='desk';
+    if(!developer&&['text','officials','keys'].includes(page))page='desk';
     menu.classList.toggle('is-dev',developer);
-    put('adMenu',[['desk','Records &amp; SOA'],['photos','Photos'+(count?' <b>'+count+'</b>':'')]].concat(developer?[['text','Site Text'],['keys','Passwords']]:[]).map(([name,label])=>'<button type="button" data-am="page" data-key="'+name+'" aria-pressed="'+(page===name)+'">'+label+'</button>').join(''));
+    put('adMenu',[['desk','Records &amp; SOA'],['photos','Photos'+(count?' <b>'+count+'</b>':'')],['logins','Logins']].concat(developer?[['text','Site Text'],['officials','Officials'],['keys','Passwords']]:[]).map(([name,label])=>'<button type="button" data-am="page" data-key="'+name+'" aria-pressed="'+(page===name)+'">'+label+'</button>').join(''));
     $('adPageDesk').hidden=page!=='desk';
     $('adPagePhotos').hidden=page!=='photos';
     $('adPageText').hidden=page!=='text';
     $('adPageKeys').hidden=page!=='keys';
+    $('adPageLogins').hidden=page!=='logins';
+    $('adPageOfficials').hidden=page!=='officials';
     if(page==='keys')DeveloperDesk.draw();
+    if(page==='logins')LoginsDesk.show();
+    if(page==='officials')OfficialsDesk.draw();
     if(page==='photos'){
       const ready=GakuseiDataService.ownPhotosReady();
       put('adPhotoAccess',ready?accessHtml():loading?'<div class="adWait"><i></i></div>':setupHtml);
@@ -13152,6 +14695,7 @@ const AdminMore=(()=>{
   }
 
   async function refresh(){
+    LoginsDesk.refresh();
     loading=true;draw();
     await Promise.all([SiteText.load(true).catch(()=>false),GakuseiDataService.loadOwnPhotos(true).catch(()=>false)]);
     loading=false;draw();
@@ -13193,6 +14737,7 @@ const AdminMore=(()=>{
     if(action==='page'){page=name;const card=document.querySelector('.adminModalCard');if(PhoneApp.isPhone())card.scrollTop=0}
     else if(action==='open')ask='open';
     else if(action==='reset')ask='reset|'+name;
+    else if(action==='photo'){PhotoStudio.open({id:name,name:element.dataset.name});return}
     else if(action==='where')where=name;
     else if(action==='group'){group=name;const editor=$('adPageText').querySelector('.phEditor');if(editor)editor.scrollTop=0}
     else if(action==='fold')openGroup=openGroup===name?'':name;
@@ -13237,12 +14782,16 @@ const AdminMore=(()=>{
     /* starts with the version of the screen in use */
     where=SiteText.screen();
     DeveloperDesk.open();
+    LoginsDesk.open();
+    OfficialsDesk.open();
     if(AcademicPublicationControl.isDeveloper()&&!AcademicPublicationControl.developer().connected)page='keys';
     Object.keys(notes).forEach(item=>{notes[item]=null});
     refresh();
   }
   function clear(){
     DeveloperDesk.clear();
+    LoginsDesk.clear();
+    OfficialsDesk.clear();
     Object.keys(drafts).forEach(item=>delete drafts[item]);
     ['adPhotoAccess','adPhotoHead','adPhotoList','adPageText'].forEach(id=>{const element=$(id);if(element){element.innerHTML='';element.adHtml=null}});
   }
@@ -13339,6 +14888,385 @@ const DeveloperDesk=(()=>{
     page.innerHTML=P.isDeveloper()?html():'';
   }
   function clear(){const page=$('adPageKeys');if(page)page.innerHTML='';busy=''}
+  return{open,draw,clear};
+})();
+
+/* =========================================================
+   V210 — LOGINS: the ID and password of every student (admin and developer)
+   Read by Foto_dan_Teks.gs from the login sheet, only after the
+   administrator password or developer PIN was accepted. Nothing is kept in
+   this browser: the list disappears with the admin window.
+   ========================================================= */
+/* the text goes to the clipboard, also where the browser has no clipboard of its own */
+async function copyPlainText(value){
+  try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(value);return true}}catch(error){}
+  const source=document.activeElement,area=document.createElement('textarea');
+  area.value=value;area.readOnly=true;area.setAttribute('aria-hidden','true');
+  area.style.cssText='position:fixed!important;left:0!important;top:0!important;width:1px!important;height:1px!important;padding:0!important;border:0!important;opacity:0!important;font-size:16px!important';
+  document.body.appendChild(area);area.select();area.setSelectionRange(0,value.length);
+  let done=false;
+  try{done=document.execCommand('copy')}catch(error){}
+  area.remove();
+  if(source&&source.focus)source.focus({preventScroll:true});
+  return done;
+}
+/* an old Foto_dan_Teks.gs does not know the new commands */
+function serverIsOld(error){
+  const words=String(error&&error.message||error||'');
+  return /unknown|unsupported|invalid action|not recogni[sz]ed/i.test(words)?'Update Foto_dan_Teks.gs in Apps Script and deploy a new version first.':words;
+}
+
+const LoginsDesk=(()=>{
+  const P=AcademicPublicationControl;
+  let state=null,loading=false,problem='',query='',hidden=false,editing=false,note=null,saving=false,round=0;
+  const key=id=>String(id||'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
+  const plain=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+  const root=()=>$('adPageLogins');
+  const button=(action,label,look,extra)=>'<button type="button" class="adBtn is-'+look+'" data-lg="'+action+'"'+(extra||'')+'>'+label+'</button>';
+  function people(){
+    const roster=new Map((GakuseiRoster.rows()||[]).map(row=>[key(row.nomorId),row]));
+    return state.rows.map(([id,name,password])=>{const row=roster.get(key(id));return{id,password,row,name:row&&row.namaLatin||name||id,house:row?PhoneApp.houseOf(row):''}});
+  }
+  function rowsHtml(){
+    const words=plain(query),all=people(),rows=all.filter(item=>!words||plain(item.name).includes(words)||plain(item.id).includes(words));
+    if(!rows.length)return '<p class="adEmpty">Nothing matches “'+escapeHtml(query)+'”.</p>';
+    return '<ol class="adRows">'+rows.map(item=>{
+      const index=all.indexOf(item),initial=String(item.name).trim().charAt(0)||'?';
+      return '<li class="adRow lgRow"><span class="adFace'+(item.house?' dorm-'+item.house:'')+'" aria-hidden="true"><b>'+escapeHtml(initial)+'</b>'+(item.row&&(item.row.photoUrls||[]).length?gradImage(PhoneApp.sized(item.row.photoUrls,120),''):'')+'</span>'+
+        '<div class="adWho">'+(item.row?'<button type="button" data-open-student="'+escapeHtml(item.row.nomorId)+'" title="Open student record">'+escapeHtml(item.name)+'</button>':'<strong>'+escapeHtml(item.name)+'</strong>')+'<em>'+escapeHtml(item.id)+'</em></div>'+
+        '<code class="lgPass">'+(hidden?'••••••••':escapeHtml(item.password))+'</code>'+
+        '<div class="adDo">'+button('copy','Copy','thin',' data-index="'+index+'" aria-label="Copy the login of '+escapeHtml(item.name)+'"')+'</div></li>';
+    }).join('')+'</ol>';
+  }
+  function connectHtml(){
+    const has=Boolean(state&&state.found);
+    return '<form class="adCard phForm keyCard lgForm" novalidate><h3>'+(has?'Use Another Sheet':'Connect the Login Sheet')+'</h3><p class="adText">'+(has?'The list comes from another Google Sheet from then on.':'No sheet with an ID column and a password column was found. Paste the link of the one that holds the login data.')+'</p>'+
+      '<label for="lgLink">Link of the Google Sheet</label><input id="lgLink" type="url" autocomplete="off" placeholder="https://docs.google.com/spreadsheets/d/…"><label for="lgTab">Tab name (optional)</label><input id="lgTab" type="text" maxlength="80" autocomplete="off">'+
+      '<p class="adNote is-bad" role="alert"'+(note&&note.bad?'':' hidden')+'>'+escapeHtml(note&&note.bad?note.text:'')+'</p><div class="phBtns">'+(has?button('cancel','Cancel','quiet'):button('auto','Search Again','quiet'))+'<button type="submit" class="adBtn is-gold"'+(saving?' disabled':'')+'>'+(saving?'Checking…':'Connect')+'</button></div></form>';
+  }
+  function html(){
+    if(!state&&loading)return '<div class="adWait"><i></i><i></i><i></i></div>';
+    if(problem)return '<section class="adCard adSetup"><h3>The list could not be opened</h3><p class="adText">'+escapeHtml(problem)+'</p>'+button('again','Try Again','line')+'</section>';
+    if(!state)return '';
+    if(!state.found)return P.isDeveloper()?connectHtml():'<section class="adCard adSetup"><h3>Not connected yet</h3><p class="adText">The sheet with the login data was not found. The developer can connect it on this page.</p></section>';
+    if(editing)return connectHtml();
+    return (state.open?'<p class="lgOpen" role="alert"><b>Anyone with the link can open this sheet.</b> Set its sharing to Restricted in Google Sheets, or other people could read these passwords.</p>':'')+
+      '<section class="adCard adRequests lgCard" aria-label="Student logins"><div class="lgHead"><div class="adHead"><h3>Student Logins <b>'+state.rows.length+'</b></h3><input type="search" class="adFind" placeholder="Find a name or ID" aria-label="Find a name or ID" autocomplete="off" value="'+escapeHtml(query)+'"></div>'+
+      '<div class="lgBar"><p>From “'+escapeHtml(state.tab)+'” in <a href="'+escapeHtml(state.link)+'" target="_blank" rel="noopener noreferrer">'+escapeHtml(state.book)+'</a></p>'+(P.isDeveloper()?button('edit','Change Sheet','text'):'')+button('hide',hidden?'Show Passwords':'Hide Passwords','text')+'</div>'+
+      '<p class="adNote" role="status"'+(note?'':' hidden')+'>'+escapeHtml(note?note.text:'')+'</p></div><div class="lgList">'+rowsHtml()+'</div></section>';
+  }
+  function draw(){
+    const page=root();
+    if(!page||page.hidden)return;
+    const field=page.querySelector('.adFind'),typing=field&&field===document.activeElement,now=html();
+    if(page.adHtml===now)return;
+    page.adHtml=now;page.innerHTML=now;
+    bindGradImages(page);
+    if(typing){const next=page.querySelector('.adFind');if(next){next.focus({preventScroll:true});next.setSelectionRange(query.length,query.length)}}
+  }
+  function drawList(){const list=root().querySelector('.lgList');if(!list)return;list.innerHTML=rowsHtml();bindGradImages(list);list.scrollTop=0;root().adHtml=null}
+  async function load(again){
+    if(loading||state&&!again)return;
+    const mine=++round;
+    loading=true;problem='';draw();
+    try{const [answer]=await Promise.all([SiteBackend.admin('adminLogins',{},60000),GakuseiRoster.load?GakuseiRoster.load().catch(()=>null):null]);if(mine===round)state=answer}
+    catch(error){if(mine===round)problem=serverIsOld(error)}
+    if(mine!==round)return;
+    loading=false;draw();
+  }
+  async function connect(link,tab){
+    if(saving)return;
+    if(link!==null&&!/\/d\/[\w-]{25,}|^[\w-]{25,}$/.test(link)){note={text:'Paste the full link of the Google Sheet.',bad:true};draw();return}
+    const mine=round;
+    saving=true;note=null;
+    const send=root().querySelector('[type=submit]');if(send){send.disabled=true;send.textContent='Checking…'}
+    try{
+      const answer=await SiteBackend.admin('developerSetLoginSheet',{link:link||'',tab:tab||''},60000);
+      if(mine!==round)return;
+      state=answer;editing=false;
+      note=answer.found?{text:'Connected. '+answer.rows.length+' logins found.'}:{text:'Nothing was found by itself. Paste the link of the sheet.',bad:true};
+    }catch(error){
+      if(mine!==round)return;
+      note={text:serverIsOld(error),bad:true};
+      saving=false;
+      const line=root().querySelector('.lgForm .adNote');
+      if(line){line.hidden=false;line.textContent=note.text;send.disabled=false;send.textContent='Connect';return}
+    }
+    saving=false;draw();
+  }
+  async function press(event){
+    const element=event.target.closest('[data-lg]');
+    if(!element||element.disabled||!P.isAdmin())return;
+    const action=element.dataset.lg;
+    if(action==='copy'){
+      const item=people()[Number(element.dataset.index)],done=item&&await copyPlainText('ID: '+item.id+'\nPassword: '+item.password);
+      element.textContent=done?'Copied':'Not copied';element.classList.toggle('is-done',Boolean(done));
+      clearTimeout(element.lgTimer);element.lgTimer=setTimeout(()=>{element.textContent='Copy';element.classList.remove('is-done')},1600);
+      return;
+    }
+    if(action==='hide'){hidden=!hidden;note=null}
+    else if(action==='edit'){editing=true;note=null}
+    else if(action==='cancel'){editing=false;note=null}
+    else if(action==='again'){load(true);return}
+    else if(action==='auto'){connect(null);return}
+    draw();
+  }
+  function open(){
+    const page=root();
+    if(!page.lgBound){
+      page.lgBound=true;
+      page.addEventListener('click',press);
+      page.addEventListener('input',event=>{if(event.target.classList.contains('adFind')){query=event.target.value;drawList()}});
+      page.addEventListener('submit',event=>{event.preventDefault();connect($('lgLink').value.trim(),$('lgTab').value.trim())});
+    }
+    clear();
+  }
+  /* shown: the page is on screen, so the list is fetched now and not before */
+  function show(){draw();load()}
+  function clear(){round++;state=null;loading=false;saving=false;problem='';query='';editing=false;note=null;const page=root();if(page){page.innerHTML='';page.adHtml=null}}
+  return{open,show,draw,clear,refresh:()=>{if(state||problem)load(true)}};
+})();
+
+/* =========================================================
+   V210 — OFFICIALS: headmasters and student affairs, with their hanko.
+   V217 — the words beside the hanko (name and title) can be edited, also those
+   of the built-in officials
+   Kept by the developer (row "officials" of the tab SITE TEXT). A page about
+   one semester carries the officials of that semester; the results page of a
+   graduate those who were in office on the graduation date.
+   ========================================================= */
+const SchoolOfficials=(()=>{
+  const ROLES={headmaster:'Headmaster',affairs:'Student Affairs'};
+  /* used for every semester nobody was entered for */
+  const FIRST={headmaster:{name:'Ryoumen Shō',stamp:'headmasterStampUrls'},affairs:{name:'Student Affairs Office',stamp:'studentAffairsStampUrls'}};
+  /* the server keeps one text per person; a title of its own stands behind the name */
+  const SPLIT='¦',MOST=70,pack=item=>item.title&&item.title!==ROLES[item.role]?item.name+' '+SPLIT+' '+item.title:item.name;
+  const day=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value||''))?String(value):'';
+  function list(){
+    let rows=[];
+    try{rows=JSON.parse(SiteText.raw('officials')||'[]')}catch(error){}
+    return (Array.isArray(rows)?rows:[]).filter(item=>item&&ROLES[item.role]&&item.name&&Number(item.from)>0).map(item=>({
+      id:String(item.id||''),role:item.role,name:String(item.name).split(SPLIT)[0].trim(),title:(String(item.name).split(SPLIT)[1]||'').trim()||ROLES[item.role],from:Number(item.from),to:item.ongoing?0:Number(item.to)||0,ongoing:Boolean(item.ongoing),start:day(item.start),end:item.ongoing?'':day(item.end),
+      hanko:item.hanko&&typeof item.hanko==='object'?item.hanko:null}));
+  }
+  const urlsOf=item=>{
+    const mark=item.hanko;
+    if(!mark)return[];
+    const fresh=Date.now()-savedAt<180000&&mark.raw;
+    /* the built-in hanko is a picture on Drive, which has more than one address */
+    const drive=mark.drive||(String(mark.url||'').match(/(?:[?&]id=|\/d\/)([\w-]{15,80})/)||[])[1];
+    return (fresh?[mark.raw,mark.url]:[mark.url,mark.raw]).concat(drive?GakuseiDataService.driveImageUrls(drive,'w1000'):[]).filter(value=>/^https:\/\//.test(String(value||'')));
+  };
+  let savedAt=0;
+  const later=(a,b)=>b.from-a.from||String(b.start).localeCompare(String(a.start));
+  const person=(role,item)=>item?{name:item.name,title:item.title,stamps:urlsOf(item)}:{name:FIRST[role].name,title:ROLES[role],stamps:GakuseiDataService.schoolStamps()[FIRST[role].stamp]};
+  const atSemester=(role,number,only)=>list().filter(item=>item.role===role&&item.from<=number&&(item.ongoing||item.to>=number)&&(!only||only(item))).sort(later)[0]||null;
+  function atDate(role,date){
+    const rows=list().filter(item=>item.role===role&&item.start).sort((a,b)=>b.start.localeCompare(a.start));
+    return rows.find(item=>item.start<=date&&(item.ongoing||!item.end||item.end>=date))||null;
+  }
+  const pair=find=>({headmaster:person('headmaster',find('headmaster')),affairs:person('affairs',find('affairs'))});
+  return{
+    ROLES,FIRST,SPLIT,MOST,pack,list,urlsOf,
+    noteSaved(){savedAt=Date.now()},
+    /* number: 24 for 24 A.R. */
+    semester:number=>pair(role=>atSemester(role,Number(number)||0)),
+    /* date: YYYY-MM-DD; the semester only decides for people whose dates were left out */
+    date:(date,number)=>pair(role=>date?atDate(role,date)||atSemester(role,Number(number)||0,item=>!item.start):atSemester(role,Number(number)||0)),
+    current:number=>pair(role=>list().filter(item=>item.role===role&&item.ongoing).sort(later)[0]||atSemester(role,Number(number)||0))
+  };
+})();
+
+const OfficialsDesk=(()=>{
+  const P=AcademicPublicationControl,O=SchoolOfficials;
+  let form=null,ask='',busy='',note=null;
+  const root=()=>$('adPageOfficials');
+  const button=(action,label,look,extra)=>'<button type="button" class="adBtn is-'+look+'" data-of="'+action+'"'+(extra||'')+'>'+label+'</button>';
+  const semester=number=>number+' A.R.';
+  const words=value=>{const date=value?new Date(value+'T00:00:00Z'):null;return date&&!isNaN(date)?date.toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}):''};
+  const before=value=>{const date=new Date(value+'T00:00:00Z');date.setUTCDate(date.getUTCDate()-1);return date.toISOString().slice(0,10)};
+  /* every semester there is, the one after it, and those already in use */
+  function semesters(){
+    const known=P.getCatalogSnapshot().map(item=>Number(item.semesterNumber)).filter(value=>value>0),all=new Set(known);
+    O.list().forEach(item=>{all.add(item.from);if(item.to)all.add(item.to)});
+    if(known.length)all.add(Math.max(...known)+1);
+    return Array.from(all).sort((a,b)=>b-a);
+  }
+  const of=role=>O.list().filter(item=>item.role===role).sort((a,b)=>b.from-a.from||String(b.start).localeCompare(String(a.start)));
+  /* the one still in office whose term ends when this new one begins */
+  const leaving=()=>form&&form.from?of(form.role).find(item=>item.id!==form.id&&item.ongoing&&item.from<Number(form.from)):null;
+
+  function rowHtml(item){
+    const stamps=O.urlsOf(item),asking=ask===item.id;
+    return '<li class="adRow ofRow'+(asking?' is-ask':'')+'"><span class="ofHanko">'+(stamps.length?gradImage(stamps,''):'<i>No hanko</i>')+'</span>'+
+      '<div class="adWho"><strong>'+escapeHtml(item.name)+(item.ongoing?' <span class="ofNow">In office</span>':'')+'</strong><em>'+escapeHtml(item.title)+', '+semester(item.from)+' – '+(item.ongoing?'now':semester(item.to))+'</em><em>'+(item.start?words(item.start)+' – '+(item.ongoing?'now':words(item.end)||'no last day'):'No dates yet. Graduation pages use the semester.')+'</em></div>'+
+      '<div class="adDo">'+(busy===item.id?'<span>Removing…</span>':asking?'':button('edit','Edit','thin',' data-key="'+escapeHtml(item.id)+'" aria-label="Edit '+escapeHtml(item.name)+'"')+button('remove','Remove','thin is-red',' data-key="'+escapeHtml(item.id)+'" aria-label="Remove '+escapeHtml(item.name)+'"'))+'</div>'+
+      (asking?'<div class="adAsk" role="group"><p>Remove '+escapeHtml(item.name)+'? Documents of these semesters go back to the built-in name and hanko.</p><div>'+button('no','Not Now','quiet')+button('yes','Yes, Remove','red')+'</div></div>':'')+'</li>';
+  }
+  function formHtml(){
+    const role=O.ROLES[form.role],list=semesters(),old=leaving(),choose=(id,value,off)=>'<select id="'+id+'" data-value="'+(id==='ofFrom'?'from':'to')+'"'+(off?' disabled':'')+'><option value="">Choose</option>'+list.map(number=>'<option value="'+number+'"'+(Number(value)===number?' selected':'')+'>'+semester(number)+'</option>').join('')+'</select>';
+    const stamps=form.image?[form.image]:form.hanko?O.urlsOf(form):[];
+    return '<form class="adCard phForm keyCard ofForm" novalidate><h3>'+(form.id||form.first?'Edit ':'Add ')+role+'</h3>'+
+      '<label for="ofName">'+(form.role==='affairs'?'Name or office':'Name')+'</label><input id="ofName" type="text" maxlength="70" autocomplete="off" data-value="name" value="'+escapeHtml(form.name)+'">'+
+      '<label for="ofTitle">Title under the name</label><input id="ofTitle" type="text" maxlength="34" autocomplete="off" data-value="title" value="'+escapeHtml(form.title)+'" placeholder="'+role+'">'+
+      '<span class="ofLabel" id="ofHankoLabel">Hanko</span><div class="ofStamp" role="group" aria-labelledby="ofHankoLabel"><span class="ofHanko is-big">'+(stamps.length?gradImage(stamps,''):'<i>No hanko</i>')+'</span><div>'+button('pick',stamps.length?'Choose Another':'Choose Picture','line')+(stamps.length?button('bare','Without Hanko','quiet'):'')+'<small>PNG or JPG. A white background is removed by itself.</small></div></div><input type="file" class="phFile" accept="image/png,image/jpeg,image/webp" aria-label="Choose a hanko picture" tabindex="-1">'+
+      '<span class="ofLabel" id="ofLookLabel">On the documents</span><div class="ofLook" role="img" aria-labelledby="ofLookLabel"><canvas id="ofLook"></canvas></div>'+
+      '<div class="ofPair"><div><label for="ofFrom">From semester</label>'+choose('ofFrom',form.from)+'</div><div><label for="ofTo">To semester</label>'+(form.ongoing?'<select id="ofTo" disabled><option>Now</option></select>':choose('ofTo',form.to))+'</div></div>'+
+      '<label class="ofTick" for="ofOn"><input id="ofOn" type="checkbox" data-value="ongoing"'+(form.ongoing?' checked':'')+'><span>Still in office</span></label>'+
+      '<div class="ofPair"><div><label for="ofStart">First day</label><input id="ofStart" type="date" data-value="start" value="'+escapeHtml(form.start)+'"></div><div><label for="ofEnd">Last day</label><input id="ofEnd" type="date" data-value="end" value="'+escapeHtml(form.ongoing?'':form.end)+'"'+(form.ongoing?' disabled':'')+'></div></div>'+
+      '<p class="ofHint">The semesters decide who signs a semester page. The dates decide who signs the results page of a graduate, by the graduation date.</p>'+
+      (old?'<p class="ofHint is-gold">Saving this also ends the term of '+escapeHtml(old.name)+' at '+semester(Number(form.from)-1)+(form.start?', '+words(before(form.start)):'')+'.</p>':'')+
+      '<p class="adNote is-bad" role="alert"'+(form.wrong?'':' hidden')+'>'+escapeHtml(form.wrong||'')+'</p>'+
+      '<div class="phBtns">'+button('cancel','Cancel','quiet',busy?' disabled':'')+'<button type="submit" class="adBtn is-gold"'+(busy?' disabled':'')+'>'+(busy==='save'?'Saving…':'Save')+'</button></div></form>';
+  }
+  function html(){
+    if(form)return formHtml();
+    return (note?'<p class="adNote'+(note.bad?' is-bad':'')+' ofNote" role="status">'+escapeHtml(note.text)+'</p>':'')+Object.keys(O.ROLES).map(role=>{
+      const rows=of(role);
+      return '<section class="adCard ofCard" aria-label="'+O.ROLES[role]+'"><div class="ofHead"><h3>'+O.ROLES[role]+'</h3>'+button('add','Add','line',' data-key="'+role+'" aria-label="Add '+O.ROLES[role]+'"')+'</div>'+
+        (rows.length?'<ol class="adRows">'+rows.map(rowHtml).join('')+'</ol>':'<ol class="adRows"><li class="adRow ofRow"><span class="ofHanko">'+gradImage(GakuseiDataService.schoolStamps()[O.FIRST[role].stamp],'')+'</span><div class="adWho"><strong>'+escapeHtml(O.FIRST[role].name)+'</strong><em>'+O.ROLES[role]+'. Built in, signs every semester until you change it.</em></div><div class="adDo">'+button('first','Edit','thin',' data-key="'+role+'" aria-label="Edit '+escapeHtml(O.FIRST[role].name)+'"')+'</div></li></ol>')+'</section>';
+    }).join('');
+  }
+  /* the signature as it will be printed, drawn by the book itself */
+  let turn=0,waiting=0;const seen=new Map();
+  async function look(){
+    const mine=form,now=++turn;
+    if(!mine||!$('ofLook'))return;
+    const person={name:mine.name.trim()||'Name',title:mine.title.trim()||O.ROLES[mine.role],image:null},urls=mine.image?[mine.image]:mine.hanko?O.urlsOf(mine):[],key=urls.join('|');
+    await loadDecreeFonts(person.name+person.title+' ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    if(key&&!seen.has(key)){if(seen.size>8)seen.clear();seen.set(key,await bookImage(urls,true))}
+    if(now!==turn||form!==mine||!$('ofLook'))return;
+    person.image=seen.get(key)||null;
+    BookPages.card($('ofLook'),person);
+  }
+  function draw(){
+    const page=root();
+    if(!page||page.hidden||!P.isDeveloper())return;
+    const now=html();
+    if(page.adHtml===now)return;
+    const field=page.contains(document.activeElement)?document.activeElement.id:'';
+    page.adHtml=now;page.innerHTML=now;
+    bindGradImages(page);
+    if(field&&$(field))$(field).focus({preventScroll:true});
+    look();
+  }
+
+  /* the red of the stamp stays, white paper around it becomes see-through, empty edges go */
+  async function readHanko(file){
+    const url=URL.createObjectURL(file),image=new Image();
+    try{
+      await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;image.src=url});
+      const ratio=Math.min(1,900/Math.max(image.naturalWidth,image.naturalHeight)),w=Math.max(1,Math.round(image.naturalWidth*ratio)),h=Math.max(1,Math.round(image.naturalHeight*ratio));
+      const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+      const context=canvas.getContext('2d',{willReadFrequently:true});
+      context.imageSmoothingQuality='high';context.drawImage(image,0,0,w,h);
+      const pixels=context.getImageData(0,0,w,h),data=pixels.data;
+      let clear=0;
+      for(let i=3;i<data.length;i+=4)if(data[i]<250)clear++;
+      if(clear<w*h*.02)for(let i=0;i<data.length;i+=4){
+        const light=Math.min(data[i],data[i+1],data[i+2]),alpha=Math.min(1,Math.max(0,(243-light)/150));
+        if(alpha>0)for(let c=0;c<3;c++)data[i+c]=Math.max(0,Math.min(255,(data[i+c]-255*(1-alpha))/alpha));
+        data[i+3]=Math.round(alpha*255);
+      }
+      let left=w,right=-1,topEdge=h,bottom=-1;
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(data[(y*w+x)*4+3]>26){if(x<left)left=x;if(x>right)right=x;if(y<topEdge)topEdge=y;if(y>bottom)bottom=y}
+      if(right<0)throw new Error('empty');
+      context.putImageData(pixels,0,0);
+      const cw=right-left+1,ch=bottom-topEdge+1,fit=Math.min(1,420/Math.max(cw,ch)),out=document.createElement('canvas');
+      out.width=Math.max(1,Math.round(cw*fit));out.height=Math.max(1,Math.round(ch*fit));
+      const pen=out.getContext('2d');pen.imageSmoothingQuality='high';
+      pen.drawImage(canvas,left,topEdge,cw,ch,0,0,out.width,out.height);
+      return out.toDataURL('image/png');
+    }finally{URL.revokeObjectURL(url)}
+  }
+
+  async function store(list,name){
+    busy=name;draw();
+    try{
+      const answer=await SiteBackend.admin('developerSaveOfficials',{value:JSON.stringify(list.map(item=>Object.assign({},item,{name:O.pack(item),title:undefined})))},60000);
+      O.noteSaved();
+      SiteText.hold('officials',answer.value);
+      busy='';
+      return true;
+    }catch(error){
+      busy='';
+      const text='Not saved. '+serverIsOld(error);
+      if(form)form.wrong=text;else note={text,bad:true};
+      return false;
+    }
+  }
+  const wrongIn=item=>!item.name.trim()?'Enter the name.':O.pack({role:item.role,name:item.name.trim(),title:item.title.trim()}).length>O.MOST?'Name and title together are too long. Shorten one of them.':!item.from?'Choose the first semester.':!item.ongoing&&!item.to?'Choose the last semester, or tick Still in office.':!item.ongoing&&Number(item.to)<Number(item.from)?'The last semester comes before the first one.':
+    !item.ongoing&&item.start&&!item.end?'Enter the last day too.':!item.ongoing&&item.end&&!item.start?'Enter the first day too.':!item.ongoing&&item.end&&item.end<item.start?'The last day comes before the first day.':'';
+  async function save(){
+    if(busy||!form)return;
+    form.wrong=wrongIn(form);
+    if(form.wrong){draw();return}
+    const old=leaving(),mine={id:form.id,role:form.role,name:form.name.trim(),title:form.title.trim(),from:Number(form.from),to:form.ongoing?0:Number(form.to),ongoing:form.ongoing,start:form.start,end:form.ongoing?'':form.end,hanko:form.image?null:form.hanko};
+    if(form.image)mine.image=form.image;
+    const rest=O.list().filter(item=>item.id!==form.id).map(item=>old&&item.id===old.id?Object.assign({},item,{ongoing:false,to:mine.from-1,end:item.start&&mine.start?before(mine.start):''}):item);
+    const name=mine.name;
+    if(await store(rest.concat(mine),'save')){form=null;note={text:name+' is saved. Documents use it from now on.'};root().scrollTop=0}
+    draw();
+  }
+  async function drop(id){
+    const item=O.list().find(entry=>entry.id===id);
+    if(item&&await store(O.list().filter(entry=>entry.id!==id),id))note={text:item.name+' was removed.'};
+    draw();
+  }
+  function press(event){
+    const element=event.target.closest('[data-of]');
+    if(!element||element.disabled||busy||!P.isDeveloper())return;
+    const action=element.dataset.of,name=element.dataset.key||'',was=ask;
+    ask='';
+    if(action!=='pick'&&action!=='bare')note=null;
+    if(action==='add')form={id:'',role:name,name:'',title:O.ROLES[name],from:'',to:'',ongoing:true,start:'',end:'',hanko:null,image:'',wrong:''};
+    else if(action==='edit'){const item=O.list().find(entry=>entry.id===name);if(item)form=Object.assign({image:'',wrong:''},item)}
+    else if(action==='first'){
+      /* a copy of the built-in one that signs every semester there is */
+      const known=semesters(),stamp=GakuseiDataService.schoolStamps()[O.FIRST[name].stamp].find(url=>/^https:/.test(url));
+      form={id:'',first:true,role:name,name:O.FIRST[name].name,title:O.ROLES[name],from:known.length?known[known.length-1]:1,to:'',ongoing:true,start:'',end:'',hanko:stamp?{url:stamp}:null,image:'',wrong:''};
+    }
+    else if(action==='remove')ask=name;
+    else if(action==='yes'){drop(was);return}
+    else if(action==='cancel')form=null;
+    else if(action==='pick'){root().querySelector('.phFile').click();return}
+    else if(action==='bare'){form.image='';form.hanko=null}
+    draw();
+    if(action==='add'||action==='edit'||action==='first'){const card=document.querySelector('.adminModalCard');if(PhoneApp.isPhone()&&card)card.scrollTop=0;if(!PhoneApp.isPhone())$('ofName').focus()}
+  }
+  async function change(event){
+    const field=event.target;
+    if(!form)return;
+    if(field.type==='file'){
+      const file=field.files&&field.files[0],mine=form;
+      if(!file)return;
+      try{const image=await readHanko(file);if(form!==mine)return;form.image=image;form.wrong=''}
+      catch(error){if(form!==mine)return;form.wrong='This picture could not be used. Choose a PNG or JPG of the hanko.'}
+      draw();
+      return;
+    }
+    const name=field.dataset.value;
+    if(!name)return;
+    form[name]=field.type==='checkbox'?field.checked:field.value.split(O.SPLIT).join('');
+    form.wrong='';
+    /* the words are typed without drawing the form again; the picture of them follows */
+    const words=name==='name'||name==='title';
+    if(event.type==='change'&&!words)draw();
+    else{root().adHtml=null;if(words){clearTimeout(waiting);waiting=setTimeout(look,160)}}
+  }
+  function open(){
+    const page=root();
+    if(!page.ofBound){
+      page.ofBound=true;
+      page.addEventListener('click',press);
+      page.addEventListener('input',event=>{if(/^(name|title)$/.test(event.target.dataset.value))change(event)});
+      page.addEventListener('change',change);
+      page.addEventListener('submit',event=>{event.preventDefault();save()});
+      SiteText.onChange(()=>{if(!form)draw()});
+    }
+    clear();
+  }
+  function clear(){form=null;ask='';busy='';note=null;const page=root();if(page){page.innerHTML='';page.adHtml=null}}
   return{open,draw,clear};
 })();
 
@@ -13894,6 +15822,7 @@ function startRefresh(){
    initialization order for database, swipe, ranking, admin, and documents.
    ===================================================================== */
 window.addEventListener('load',()=>{
+  if(RecordLink.active)return;
   const modal=$('studentLoginModal');
   if(modal){
     modal.addEventListener('click',event=>{

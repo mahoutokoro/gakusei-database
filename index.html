@@ -8,14 +8,22 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
   <title>MAHOUTOKORO GAKUSEI DATABASE</title>
+  <script>if(/[?&]record=[^&]/.test(location.search))document.documentElement.className="is-record"</script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=League+Spartan:wght@400;500;600;700;800;900&family=Noto+Sans+JP:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css?v=20261225-v202-find">
+    <link rel="stylesheet" href="./style.css?v=20261225-v218-short">
 
 </head>
 <body class="front-mode">
+  <div id="recordDoor" class="recordDoor" role="status" aria-live="polite">
+    <img src="https://drive.google.com/thumbnail?id=1cdbjaAkcEI3KodOgpCNbtEL-K5VQm7pK&sz=w300" alt="">
+    <strong id="recordDoorTitle">Opening the academic records</strong>
+    <span id="recordDoorText"></span>
+    <i aria-hidden="true"></i>
+    <div id="recordDoorActions" class="recordDoorActions" hidden><button type="button" onclick="location.reload()">Try again</button><a id="recordDoorHome" href="./">Open the database</a></div>
+  </div>
   <div id="backdrop" class="backdrop" aria-hidden="true"></div>
   <main class="shell">
     <section class="hero">
@@ -150,7 +158,7 @@
 
       <section id="apStudent" class="apScreen apStudent" data-ap-screen="student" aria-label="Student record" hidden>
         <i id="asTop" class="asTop" aria-hidden="true"></i>
-        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><button id="asTranscript" class="apLink" type="button" disabled>See Transcript</button></header>
+        <header class="apBar is-pinned"><button class="apBack" type="button" onclick="PhoneApp.closeStudent()" aria-label="Back"></button><span id="asCode" class="asCode"></span><button id="asTranscript" class="apLink" type="button" disabled>See Academic Records</button><a id="asX" class="asX" target="_blank" rel="noopener noreferrer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.75 3h3.070l-6.710 7.670L22 21h-6.180l-4.840-6.330L5.440 21H2.370l7.180-8.200L2 3h6.340l4.380 5.790L17.750 3Zm-1.080 16.200h1.700L7.420 4.700H5.600L16.670 19.200Z"/></svg></a></header>
         <div class="asHead">
           <span id="asLogo" class="asLogo" aria-hidden="true"></span>
           <div id="asPhoto" class="apPhoto asPhoto"></div>
@@ -234,8 +242,8 @@
             <div id="occupationCard" class="infoCard wide"><div id="occupationSectionTitle" class="sectionTitle largeCardLabel">Side Occupations</div><div id="occupationList" class="occupationList"><div class="empty">No occupation data.</div></div></div>
             <div id="academicCardPanel" class="infoCard wide academicCard">
               <div class="academicTop">
-                <div><div class="sectionTitle largeCardLabel">Academic Records</div><div class="academicIntro">From the first recorded semester through the latest semester.</div></div>
-                <div class="academicActions"><div id="academicCount" class="count">0 / 0 RECORDED</div><button id="transcriptButton" class="transcriptButton" type="button" onclick="downloadTranscript(this)">VIEW ACADEMIC TRANSCRIPT</button></div>
+                <div><div class="sectionTitle largeCardLabel">Academic Records</div><div class="academicIntro">From the first recorded semester through the latest semester.</div><div class="academicNote" lang="id">Untuk melihat rapor, klik View Academic Records.</div></div>
+                <div class="academicActions"><div id="academicCount" class="count">0 / 0 RECORDED</div><button id="transcriptButton" class="transcriptButton" type="button" onclick="downloadTranscript(this)">VIEW ACADEMIC RECORDS</button></div>
               </div>
               <div id="academicRecords" class="academicRecords"><div class="empty">No academic record loaded.</div></div>
             </div>
@@ -388,7 +396,9 @@
             <div id="adPhotoList" aria-live="polite"></div>
           </section>
         </div>
+        <div id="adPageLogins" class="adKeys adLogins" hidden></div>
         <div id="adPageText" class="adTexts" hidden></div>
+        <div id="adPageOfficials" class="adKeys adOfficials" hidden></div>
         <div id="adPageKeys" class="adKeys" hidden></div>
         <button class="adBtn is-quiet adOutLast" type="button" onclick="adminLogout()">Log Out</button>
       </div>
@@ -431,7 +441,7 @@
           <small id="studentSessionId">—</small>
           <p>SOA is available only on this exact student record, for PROMOTED semesters with C / 良 (Ryō) or D / 可 (Ka).</p>
         </div>
-        <button id="studentPhotoButton" class="studentPhotoButton" type="button" onclick="closeStudentLoginModal();PhotoStudio.open()" hidden>CHANGE PHOTO</button>
+        <button id="studentPhotoButton" class="studentPhotoButton" type="button" onclick="closeStudentLoginModal();PhotoStudio.openMine()" hidden>CHANGE PHOTO</button>
         <button id="studentLogoutButton" class="studentLogoutButton" type="button" onclick="studentLogout()">LOG OUT</button>
       </div>
       <footer class="apCredit"><span>Developed by <b>Ryoumen Shō</b></span></footer>
@@ -449,8 +459,27 @@
         <div class="documentReviewActions">
           <button id="documentDownloadButton" class="documentReviewDownload" type="button" onclick="downloadReviewedDocumentAsPdf()">DOWNLOAD AS PDF</button>
           <button id="documentPngButton" class="documentReviewPng" type="button" onclick="downloadReviewedDocumentAsPng()">DOWNLOAD AS PNG</button>
+          <button id="documentShareButton" class="documentReviewShare" type="button" onclick="RecordLink.share()">Share link</button>
+          <a id="documentProfileLink" class="documentReviewProfile" href="./">Open profile</a>
           <button class="documentReviewClose" type="button" onclick="closeDocumentReview()">CLOSE</button>
         </div>
+      </div>
+      <div id="bookView" class="bookView" hidden>
+        <div class="bvStage" tabindex="0" role="group"><canvas aria-hidden="true"></canvas></div>
+        <div class="bvBar">
+          <div class="bvZoom">
+            <button id="bvOut" type="button" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+            <button id="bvIn" type="button" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg></button>
+          </div>
+          <div class="bvTurn">
+            <button id="bvPrev" type="button" aria-label="Previous page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></button>
+            <label class="bvWhere"><span id="bvWhere"></span><select id="bvGo" aria-label="Go to a part of the book"></select></label>
+            <button id="bvNext" type="button" aria-label="Next page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5 16 12l-6.5 6.5"/></svg></button>
+          </div>
+          <button id="bvSound" class="bvSound" type="button" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5v5h3.2l4.3 3.7V5.800L7.700 9.5H4.5Z"/><path class="bvOn" d="M15.2 9.2a4 4 0 0 1 0 5.6M17.6 6.8a7.4 7.4 0 0 1 0 10.4"/><path class="bvOff" d="m15.5 9.8 4.4 4.4m0-4.4-4.4 4.4"/></svg></button>
+        </div>
+        <p id="bvHint" class="bvHint"></p>
+        <p id="bvWords" class="bvWords" aria-live="polite"></p>
       </div>
       <div id="documentReviewViewport" class="documentReviewViewport">
         <div id="documentReviewPages" class="documentReviewPages"></div>
@@ -476,7 +505,7 @@
 
   <div id="pdfOverlay" class="pdfOverlay hidden"><div class="pdfBox"><strong>PREPARING DOCUMENT</strong><div id="pdfText" class="pdfText">Loading...</div></div></div>
 
-    <script src="./script.js?v=20261225-v202-find" defer></script>
+    <script src="./script.js?v=20261225-v218-short" defer></script>
 
 </body>
 </html>
